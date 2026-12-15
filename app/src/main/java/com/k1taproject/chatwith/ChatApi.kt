@@ -37,12 +37,18 @@ class ChatError(message: String) : Exception(message)
 data class ModelReply(val messages: List<String>, val latencyMs: Long, val tokens: Int?)
 
 internal fun parseMessages(content: String): List<String> {
-    val text = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    val text = content.trim().replaceFirst(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+        .removeSuffix("```").trim()
     fun lines(value: String) = value.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-    if (!text.startsWith("{") && !text.startsWith("[")) return lines(text)
+    val objectStart = text.indexOf('{')
+    val objectEnd = text.lastIndexOf('}')
+    val payload = if (objectStart >= 0 && objectEnd > objectStart && text.contains("\"messages\""))
+        text.substring(objectStart, objectEnd + 1)
+    else text
+    if (!payload.startsWith("{") && !payload.startsWith("[")) return lines(text)
 
-    val obj = runCatching { JSONObject(text) }.getOrNull()
-    val array = obj?.optJSONArray("messages") ?: runCatching { JSONArray(text) }.getOrNull()
+    val obj = runCatching { JSONObject(payload) }.getOrNull()
+    val array = obj?.optJSONArray("messages") ?: runCatching { JSONArray(payload) }.getOrNull()
     if (array != null) {
         return (0 until array.length()).mapNotNull {
             val item = array.opt(it)
@@ -55,12 +61,12 @@ internal fun parseMessages(content: String): List<String> {
     }
     // Recover complete strings from a truncated array without displaying its JSON wrapper.
     if (text.contains("\"messages\"") && text.contains('[')) {
-        val strings = Regex(""""(?:\\\\.|[^"\\\\])*"""")
+        val strings = Regex(""""(?:\\.|[^"\\])*"""")
         return strings.findAll(text.substringAfter('[')).mapNotNull { match ->
             runCatching { JSONArray("[${match.value}]").getString(0).trim() }.getOrNull()
         }.filter { it.isNotEmpty() }.toList()
     }
-    return if (obj != null || text.startsWith("{\"")) emptyList() else lines(text)
+    return if (obj != null || payload.startsWith('{') || payload.startsWith("[\"")) emptyList() else lines(text)
 }
 
 class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()

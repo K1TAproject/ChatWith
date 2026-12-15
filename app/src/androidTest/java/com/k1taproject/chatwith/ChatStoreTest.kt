@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,6 +18,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -32,6 +34,7 @@ class ChatStoreTest {
     private val db = Room.inMemoryDatabaseBuilder(context, ChatDatabase::class.java).build()
     private val requests = mutableListOf<JSONObject>()
     private var status = 200
+    private var content = "周六见"
     private val started = CountDownLatch(1)
     private var release = CountDownLatch(0)
     private val client = OkHttpClient.Builder().addInterceptor {
@@ -40,8 +43,11 @@ class ChatStoreTest {
         requests.add(JSONObject(body.readUtf8()))
         started.countDown()
         check(release.await(5, TimeUnit.SECONDS))
+        val message = JSONObject().put("content", content)
+        val json = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
+            .put("usage", JSONObject().put("total_tokens", 42))
         Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(status)
-            .message("mock").body("""{"choices":[{"message":{"content":"周六见"}}]}""".toResponseBody()).build()
+            .message("mock").body(json.toString().toResponseBody()).build()
     }.build()
     private val store = ChatStore(db.chat(), settings, ChatApi(client))
 
@@ -153,5 +159,40 @@ class ChatStoreTest {
         assertEquals(22, messages.length())
         assertEquals("5", messages.getJSONObject(1).getString("content"))
         assertEquals("24", messages.getJSONObject(20).getString("content"))
+    }
+
+    @Test fun queuePersistsEachBubbleOnlyWhenDelivered() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        store.appendUser("你好")
+        content = """{"messages":["嗯","上\n下","好"]}"""
+        val task = async { store.reply() }
+        withTimeout(3000) { db.chat().observe().first { it.size == 2 } }
+        assertEquals(listOf("嗯", "你好"), db.chat().recent().map { it.text })
+        task.await()
+        val rows = db.chat().recent().dropLast(1).asReversed()
+        assertEquals(listOf("嗯", "上\n下", "好"), rows.map { it.text })
+        assertTrue(rows.zipWithNext().all { (a,b) -> b.id > a.id && b.time > a.time })
+        assertEquals(42, rows.mapNotNull { it.tokens }.single())
+        assertEquals(1, rows.count { it.latencyMs != null })
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun sentInterruptionKeepsOnlyDeliveredPartInHistory() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        store.appendUser("忘带电池")
+        content = """{"messages":["啊？","此条不能入库","还有这条"]}"""
+        val task = async { runCatching { store.reply() } }
+        withTimeout(3000) { db.chat().observe().first { it.size == 2 } }
+        store.timing.edited(true)
+        store.appendUser("找到了")
+        assertTrue(task.await().isFailure)
+        store.timing.edited(false)
+        content = "好"
+        store.reply()
+        val context = requests.last().getJSONArray("messages")
+        assertEquals(4, context.length())
+        assertEquals("啊？", context.getJSONObject(2).getString("content"))
+        assertEquals("找到了", context.getJSONObject(3).getString("content"))
+        assertEquals(4, db.chat().recent().size)
     }
 }
