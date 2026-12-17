@@ -26,7 +26,7 @@ import org.junit.Test
 class ChatStoreTest {
     private val context = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
         override fun getSharedPreferences(name: String, mode: Int) =
-            baseContext.getSharedPreferences("test_config", Context.MODE_PRIVATE)
+            baseContext.getSharedPreferences(if (name == "profile_2") "test_second" else "test_config", Context.MODE_PRIVATE)
     }
     private val prefs = context.getSharedPreferences("test_config", Context.MODE_PRIVATE)
     private val settings = Settings(context)
@@ -53,6 +53,7 @@ class ChatStoreTest {
 
     @After fun cleanUp() {
         prefs.edit().clear().commit()
+        context.getSharedPreferences("profile_2", Context.MODE_PRIVATE).edit().clear().commit()
         db.close()
     }
 
@@ -72,6 +73,49 @@ class ChatStoreTest {
         assertFalse(restored.hasKey)
     }
 
+    @Test fun concurrentChatsKeepSeparateHistoryAndKeys() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        val second = ChatStore(db.chat(), Settings(context, 2), ChatApi(client))
+        second.save(profile.copy(name = "林舟", model = "another", endpoint = "https://second.invalid",
+            memory = "周日听音乐"), "fixture-second", false)
+        assertEquals("fixture-key", settings.key())
+        assertEquals("fixture-second", second.settings.key())
+        store.appendUser("周六")
+        release = CountDownLatch(1)
+        val first = async { store.reply() }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { started.await(3, TimeUnit.SECONDS) })
+            second.appendUser("周日")
+            assertEquals("周六", db.chat().unanswered(1).single().text)
+        } finally {
+            release.countDown()
+        }
+        first.await()
+        second.reply()
+        assertEquals("another", requests.last().getString("model"))
+        val messages = requests.last().getJSONArray("messages")
+        assertEquals(2, messages.length())
+        assertTrue(messages.toString().contains("周日听音乐"))
+        assertFalse(messages.toString().contains("周六"))
+        assertEquals(listOf(2, 1), db.chat().previews().first().map { it.chatId })
+        assertEquals(1L, db.chat().usage(1).first().calls)
+        second.clear()
+        assertEquals(0L, db.chat().usage(2).first().calls)
+        assertEquals(2, db.chat().recent().size)
+    }
+
+    @Test fun usageCountsFirstBubbleAndSkipsUnreportedTokens() = runBlocking {
+        db.chat().insert(listOf(
+            Message(role = "assistant", text = "一", latencyMs = 200, tokens = 42),
+            Message(role = "assistant", text = "二"),
+            Message(role = "assistant", text = "三", latencyMs = 400),
+            Message(role = "assistant", text = "四", latencyMs = 600, tokens = 100, chatId = 2)
+        ))
+        assertEquals(Usage(2, 1, 42, 300.0), db.chat().usage(1).first())
+        assertEquals("三", db.chat().lastReply(1).first()?.text)
+        assertEquals(Usage(1, 1, 100, 600.0), db.chat().usage(2).first())
+    }
+
     @Test fun multiTurnAndProactiveMessage() = runBlocking {
         store.save(profile, "fixture-key", false)
         store.appendUser("哪天见")
@@ -87,6 +131,23 @@ class ChatStoreTest {
         assertEquals(5, db.chat().recent().size)
         store.clear()
         assertTrue(db.chat().recent().isEmpty())
+    }
+
+    @Test fun draftIdleWindowDelaysOneMergedRequest() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        store.appendUser("第一条")
+        store.appendUser("第二条")
+        store.timing.edited(true)
+        val response = async { store.reply(merge = true) }
+        kotlinx.coroutines.delay(1000)
+        store.timing.edited(true)
+        withContext(Dispatchers.IO) {
+            assertFalse(started.await(7500, TimeUnit.MILLISECONDS))
+            assertTrue(started.await(3000, TimeUnit.MILLISECONDS))
+        }
+        response.await()
+        val messages = requests.single().getJSONArray("messages")
+        assertEquals("第一条\n第二条", messages.getJSONObject(1).getString("content"))
     }
 
     @Test fun showsMessageBeforeReply() = runBlocking {

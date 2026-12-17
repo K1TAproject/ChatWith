@@ -1,6 +1,17 @@
 package com.k1taproject.chatwith
 
 import android.Manifest
+import android.content.Intent
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import android.app.NotificationManager
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,27 +44,39 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+
 import androidx.work.WorkInfo
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
+    private val vm: ChatViewModel by viewModels()
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra("chatId")) vm.open(intent.getIntExtra("chatId", 0))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.hasExtra("chatId")) vm.open(intent.getIntExtra("chatId", 0))
         enableEdgeToEdge()
         setContent {
+            val ink = Color(0xFF202125)
+            val white = Color(0xFFF4F4F5)
             val colors = if (isSystemInDarkTheme()) darkColorScheme(
-                primary = Color(0xFF98DBC4), onPrimary = Color(0xFF063D32),
-                background = Color(0xFF101815), surface = Color(0xFF1D2825)
+                primary = white, onPrimary = ink, background = Color(0xFF151617),
+                surface = Color(0xFF151617), surfaceVariant = Color(0xFF26272B),
+                onSurface = white, onSurfaceVariant = Color(0xFFAFB1BA), outlineVariant = Color(0xFF36373B)
             ) else lightColorScheme(
-                primary = Color(0xFF116351), background = Color(0xFFF2F6F3),
-                surface = Color.White, onSurfaceVariant = Color(0xFF53635D)
+                primary = ink, onPrimary = Color.White, background = Color.White,
+                surface = Color.White, surfaceVariant = Color(0xFFF3F3F5),
+                onSurface = Color(0xFF18191B), onSurfaceVariant = Color(0xFF686A71), outlineVariant = Color(0xFFE9E9EB)
             )
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(colorScheme = colors, shapes = Shapes(extraSmall = RoundedCornerShape(13.dp))) {
                 Surface(color = colors.background, modifier = Modifier.fillMaxSize()) {
-                    ChatWith(viewModel())
+                    ChatWith(vm)
                 }
             }
         }
@@ -61,35 +84,46 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ChatWith(vm: ChatViewModel) {
-    fun toggle() {
-        vm.error = null
-        vm.editing = !vm.editing
+private fun Action(icon: Int, label: String, action: () -> Unit) {
+    IconButton(onClick = action) { Icon(painterResource(icon), label) }
+}
+
+@Composable
+private fun Header(name: String, back: () -> Unit, typing: Boolean = false,
+                   backLabel: String = "返回", action: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 5.dp)) {
+        Box(Modifier.align(Alignment.CenterStart)) { Action(R.drawable.cw_back, backLabel, back) }
+        Column(Modifier.align(Alignment.Center).padding(horizontal = 70.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (typing) Caption("对方正在输入…")
+        }
+        Box(Modifier.align(Alignment.CenterEnd)) { action() }
     }
-    BackHandler(enabled = vm.editing) { if (!vm.busy) toggle() }
-    val typing by vm.isTyping.collectAsStateWithLifecycle()
+}
+
+@Composable
+private fun ChatWith(vm: ChatViewModel) {
+    val editor = vm.editor
+    val chat = vm.current
+    BackHandler(editor != null || vm.listing) {
+        if (!vm.saving) {
+            if (editor != null) vm.edit(null) else vm.listing = false
+        }
+    }
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime)
     Column(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_chat), null, Modifier.size(36.dp), tint = Color.Unspecified)
-            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(if (vm.editing) "ChatWith" else vm.profile.name, maxLines = 1,
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Caption(when {
-                    vm.editing -> "技术原型  ·  0.0.3"
-                    typing -> "对方正在输入…"
-                    vm.configured -> vm.profile.model
-                    else -> "尚未配置 API Key"
-                })
-            }
-            TextButton(onClick = ::toggle, enabled = !vm.busy) {
-                Text(if (vm.editing) "返回聊天" else "设置")
+        when {
+            editor != null -> key(editor.id) { Setup(vm, editor) }
+            vm.listing -> ChatList(vm)
+            else -> key(chat.id) {
+                val typing by chat.isTyping.collectAsStateWithLifecycle()
+                Header(chat.profile.name, { vm.listing = true }, typing, "会话列表") {
+                    Action(R.drawable.cw_more, "设置") { vm.edit(chat) }
+                }
+                Conversation(chat) { vm.edit(chat) }
             }
         }
-        if (vm.busy && vm.editing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-        if (vm.editing) Setup(vm) else Conversation(vm)
     }
 }
 
@@ -98,43 +132,225 @@ private fun Caption(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+private val clock = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+private val date = DateTimeFormatter.ofPattern("M月d日").withZone(ZoneId.systemDefault())
+
+private fun timestamp(time: Long, compact: Boolean = false): String {
+    val instant = Instant.ofEpochMilli(time)
+    val today = instant.atZone(clock.zone).toLocalDate() == java.time.LocalDate.now(clock.zone)
+    return when {
+        today -> clock.format(instant)
+        compact -> date.format(instant)
+        else -> date.format(instant) + "  " + clock.format(instant)
+    }
+}
+
 @Composable
-private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            content()
+private fun ChatList(vm: ChatViewModel) {
+    val previews by vm.previews.collectAsStateWithLifecycle(emptyList())
+    val latest = remember(previews) { previews.associateBy { it.chatId } }
+    Header("会话", { vm.listing = false }) {
+        Action(R.drawable.cw_add, "新建角色", vm::create)
+    }
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(Modifier.fillMaxWidth()) {
+        itemsIndexed(vm.chats.sortedByDescending { latest[it.id]?.id ?: 0L }, key = { _, c -> c.id }) { index, chat ->
+            val last = latest[chat.id]
+            val name = chat.profile.name
+            val current = chat == vm.current
+            if (index > 0) HorizontalDivider(Modifier.padding(start = 76.dp, end = 16.dp), color = colors.outlineVariant)
+            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable { vm.open(chat.id) }.padding(start = 17.dp, top = 20.dp, bottom = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).background(if (current) colors.primary else colors.surfaceVariant, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        val initial = name.substring(0, name.offsetByCodePoints(0, 1))
+                        Text(initial, color = if (current) colors.onPrimary else colors.onSurface, fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.width(13.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, Modifier.weight(1f, fill = false), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (current) Caption("  当前")
+                            }
+                            if (last != null) Caption(timestamp(last.time, true))
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        val preview = when {
+                            chat.draft.isNotBlank() -> "[草稿] " + chat.draft
+                            last != null -> last.text
+                            !chat.configured -> "尚未配置 API"
+                            else -> "还没有消息"
+                        }
+                        Text(preview.replace('\n', ' '), fontSize = 14.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                    }
+                }
+                Action(R.drawable.cw_more, "管理$name") { vm.edit(chat) }
+            }
         }
     }
 }
 
 @Composable
-private fun Setup(vm: ChatViewModel) {
-    var profile by remember { mutableStateOf(vm.profile) }
-    var key by remember { mutableStateOf("") }
-    var remove by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Panel("模型连接") {
-            Caption("手机直连所填地址。每次请求会发送角色、记忆和最近 20 条消息，请只使用可信服务。")
-            OutlinedTextField(profile.endpoint, { profile = profile.copy(endpoint = it.trim()) },
-                Modifier.fillMaxWidth(), label = { Text("接口地址 · HTTPS") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            OutlinedTextField(profile.model, { profile = profile.copy(model = it.trim()) },
-                Modifier.fillMaxWidth(), label = { Text("模型名称") }, singleLine = true)
-            OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), enabled = !remove,
-                label = { Text(if (vm.configured) "API Key · 留空保留原密钥" else "API Key") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            if (vm.configured) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(remove, { remove = it })
-                    Text("保存时删除密钥")
+private fun ColumnScope.Conversation(chat: ChatSession, setup: () -> Unit) {
+    val messages by chat.messages.collectAsStateWithLifecycle(emptyList())
+    val list = rememberLazyListState()
+    val newest = messages.lastOrNull()?.id
+    val follow = remember(newest) { !list.canScrollBackward }
+    LaunchedEffect(newest) {
+        if (follow && newest != null) list.requestScrollToItem(0)
+    }
+    if (messages.isEmpty()) {
+        Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            if (chat.configured) Caption("和${chat.profile.name}聊聊")
+            else TextButton(onClick = setup) { Text("设置 API 连接") }
+        }
+    } else LazyColumn(state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 17.dp, vertical = 14.dp), verticalArrangement = Arrangement.Bottom) {
+        itemsIndexed(messages.asReversed(), key = { _, m -> m.id }) { index, item ->
+            val mine = item.role == "user"
+            val pos = messages.lastIndex - index
+            val prev = messages.getOrNull(pos - 1)
+            val next = messages.getOrNull(pos + 1)
+            val stamp = prev == null || item.time - prev.time >= 300_000
+            val joined = !stamp && prev?.role == item.role
+            val continues = next != null && next.role == item.role && next.time - item.time < 300_000
+            val top = if (joined) 6.dp else 21.dp
+            val bottom = if (continues) 6.dp else 21.dp
+            val alignment = if (mine) Alignment.End else Alignment.Start
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = alignment) {
+                if (pos > 0) Spacer(Modifier.height(if (joined) 4.dp else 17.dp))
+                if (stamp) Box(Modifier.fillMaxWidth().padding(bottom = 15.dp), contentAlignment = Alignment.Center) {
+                    Caption(timestamp(item.time))
+                }
+                Surface(color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(0.85f).wrapContentWidth(alignment),
+                    shape = if (mine) RoundedCornerShape(21.dp, top, bottom, 21.dp)
+                        else RoundedCornerShape(top, 21.dp, 21.dp, bottom)) {
+                    Text(item.text, Modifier.padding(horizontal = 15.dp, vertical = 9.dp), fontSize = 16.sp, lineHeight = 24.sp)
                 }
             }
         }
+    }
+    chat.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
+    if (!chat.busy && chat.configured && messages.lastOrNull()?.role == "user") {
+        TextButton(onClick = chat::retry, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("重新获取回复")
+        }
+    }
+    Composer(chat, setup)
+}
+
+@Composable
+private fun Composer(chat: ChatSession, setup: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var emoji by remember { mutableStateOf(false) }
+    var value by remember { mutableStateOf(TextFieldValue(chat.draft, TextRange(chat.draft.length))) }
+    val field = if (value.text == chat.draft) value else TextFieldValue(chat.draft, TextRange(chat.draft.length))
+    val keyboard = LocalSoftwareKeyboardController.current
+    BackHandler(emoji) { emoji = false }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+        .background(colors.surfaceVariant, RoundedCornerShape(27.dp)).padding(3.dp),
+        verticalAlignment = Alignment.Bottom) {
+        Action(R.drawable.cw_smile, "表情") {
+            emoji = !emoji
+            if (emoji) keyboard?.hide()
+        }
+        BasicTextField(field, { value = it; chat.editDraft(it.text); emoji = false },
+            Modifier.weight(1f).heightIn(min = 48.dp), maxLines = 4,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary),
+            decorationBox = { inner ->
+                Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    if (field.text.isEmpty()) Text("发消息…", color = colors.onSurfaceVariant)
+                    inner()
+                }
+            })
+        val canSend = chat.draft.isNotBlank() || !chat.configured
+        IconButton(onClick = {
+            emoji = false
+            if (chat.configured) { chat.send(); value = TextFieldValue() } else setup()
+        }, enabled = canSend) {
+            Box(Modifier.size(40.dp).background(if (canSend) colors.primary else colors.onSurface.copy(alpha = 0.09f),
+                CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.cw_send), if (chat.configured) "发送" else "配置",
+                    tint = if (canSend) colors.onPrimary else colors.onSurfaceVariant)
+            }
+        }
+    }
+    if (emoji) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        listOf("😊", "😂", "🙃", "🥹", "🤔", "🌙").forEach { face ->
+            IconButton(onClick = {
+                val start = field.selection.min
+                val text = field.text.replaceRange(start, field.selection.max, face)
+                value = TextFieldValue(text, TextRange(start + face.length))
+                chat.editDraft(text)
+            }) { Text(face, fontSize = 21.sp) }
+        }
+    }
+}
+
+@Composable
+private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        content()
+    }
+}
+
+@Composable
+private fun UsagePanel(chat: ChatSession) {
+    val usage by chat.usage.collectAsStateWithLifecycle(null)
+    val latest by chat.lastReply.collectAsStateWithLifecycle(null)
+    val stats = usage ?: return
+    Panel("回复统计") {
+        if (stats.calls == 0L) Caption("还没有可统计的回复")
+        else {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(15.dp))
+                .padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("回复轮数" to stats.calls.toString(), "平均耗时" to "${stats.averageMs?.toLong()} ms",
+                    "累计 Token" to (stats.tokens?.toString() ?: "—")).forEach { (label, value) ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(value, fontWeight = FontWeight.SemiBold)
+                        Caption(label)
+                    }
+                }
+            }
+            latest?.let {
+                val tokens = it.tokens?.let { count -> "$count Token" } ?: "未返回用量"
+                Caption("上次回复　${it.latencyMs} ms  ·  $tokens")
+            }
+            if (stats.reported < stats.calls) Caption("有 ${stats.calls - stats.reported} 轮未返回用量，累计只包含已报告的 Token。")
+        }
+    }
+}
+
+@Composable
+private fun Setup(vm: ChatViewModel, chat: ChatSession) {
+    val creating = chat !in vm.chats
+    var profile by remember { mutableStateOf(chat.profile) }
+    var key by remember { mutableStateOf("") }
+    var remove by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    var copy by remember { mutableStateOf<ChatSession?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    val sources = vm.chats.filter { it != chat && it.configured }
+    fun save(enter: Boolean) {
+        vm.save(profile.copy(name = profile.name.trim()), key, remove, copy, enter)
+    }
+    Header(if (creating) "新建角色" else "角色设置", { if (!vm.saving) vm.edit(null) }) {
+        TextButton(onClick = { save(false) }, enabled = !vm.saving) { Text("保存") }
+    }
+    if (vm.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+    vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        if (!creating) UsagePanel(chat)
         Panel("聊天对象") {
             OutlinedTextField(profile.name, { profile = profile.copy(name = it) },
                 Modifier.fillMaxWidth(), label = { Text("昵称") }, singleLine = true)
@@ -143,25 +359,77 @@ private fun Setup(vm: ChatViewModel) {
             OutlinedTextField(profile.memory, { profile = profile.copy(memory = it) },
                 Modifier.fillMaxWidth(), label = { Text("手写记忆（可选）") },
                 placeholder = { Text("比如，我周六要去取胶卷") }, minLines = 2)
-            Caption("修改角色或地址会沿用已有聊天。想从头开始，请先清空聊天记录。")
         }
-        Button(onClick = { vm.save(profile.copy(name = profile.name.trim()), key, remove) },
-            modifier = Modifier.fillMaxWidth().height(50.dp), enabled = !vm.busy) {
-            Text("保存并进入聊天")
+        Panel("API 连接") {
+            Caption("手机直连所选服务，发送本角色的设定、记忆和最近 20 条消息。更换服务会沿用本角色历史。")
+            if (sources.isNotEmpty()) Box {
+                OutlinedButton(onClick = { menu = true }) {
+                    Text(copy?.let { "复制自${it.profile.name} · 更改" } ?: "从已有角色复制连接")
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    sources.forEach { source ->
+                        DropdownMenuItem(text = {
+                            Column {
+                                Text(source.profile.name)
+                                Caption("${source.profile.chatUrl()?.host} · ${source.profile.model}")
+                            }
+                        }, onClick = {
+                            copy = source
+                            menu = false
+                            key = ""
+                            remove = false
+                            profile = profile.copy(endpoint = source.profile.endpoint, model = source.profile.model)
+                        })
+                    }
+                    if (copy != null) DropdownMenuItem(text = { Text("使用独立配置") }, onClick = {
+                        copy = null
+                        menu = false
+                        profile = profile.copy(endpoint = chat.profile.endpoint, model = chat.profile.model)
+                    })
+                }
+            }
+            if (copy != null) {
+                Text(profile.endpoint)
+                Text(profile.model)
+                Caption("保存时一并复制密钥。之后两个角色的配置可独立修改。")
+            } else {
+                OutlinedTextField(profile.endpoint, { profile = profile.copy(endpoint = it.trim()) },
+                    Modifier.fillMaxWidth(), label = { Text("接口地址 · HTTPS") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                OutlinedTextField(profile.model, { profile = profile.copy(model = it.trim()) },
+                    Modifier.fillMaxWidth(), label = { Text("模型名称") }, singleLine = true)
+                OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), enabled = !remove,
+                    label = { Text(if (chat.configured) "API Key · 留空保留原密钥" else "API Key") },
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                if (chat.configured) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(remove, { remove = it })
+                        Text("保存时删除密钥")
+                    }
+                }
+            }
         }
-        ProbePanel(vm, unchanged = profile == vm.profile && key.isBlank() && !remove)
-        TextButton(onClick = { confirm = true }, enabled = !vm.busy) {
-            Text("清空聊天记录", color = MaterialTheme.colorScheme.error)
+        Button(onClick = { save(true) }, modifier = Modifier.fillMaxWidth().height(50.dp),
+            enabled = !vm.saving, shape = RoundedCornerShape(14.dp)) {
+            Text(if (creating) "创建并进入聊天" else "保存并进入聊天")
+        }
+        if (!creating) {
+            ProbePanel(chat, unchanged = profile == chat.profile && key.isBlank() && !remove && copy == null)
+            TextButton(onClick = { confirm = true }, enabled = !chat.busy && !vm.saving) {
+                Text("清空本会话记录", color = MaterialTheme.colorScheme.error)
+            }
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("清空所有聊天记录？") }, text = { Text("保留角色、手写记忆和密钥。此操作无法撤销。") },
-        confirmButton = { TextButton(onClick = { vm.clear(); confirm = false }) { Text("清空") } },
+        title = { Text("清空与${chat.profile.name}的聊天记录？") },
+        text = { Text("本会话的回复统计也会清空。角色设定、手写记忆和密钥会保留。此操作无法撤销。") },
+        confirmButton = { TextButton(onClick = { chat.clear(); confirm = false }) { Text("清空") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
 }
 
 @Composable
-private fun ProbePanel(vm: ChatViewModel, unchanged: Boolean) {
+private fun ProbePanel(vm: ChatSession, unchanged: Boolean) {
     val context = LocalContext.current
     val jobs by vm.work.collectAsStateWithLifecycle(emptyList())
     val job = jobs.firstOrNull { !it.state.isFinished } ?: jobs.lastOrNull()
@@ -190,61 +458,6 @@ private fun ProbePanel(vm: ChatViewModel, unchanged: Boolean) {
                 }
             }
             if (job != null) Caption(job.outputData.getString("result") ?: "上次测试已取消或中断")
-        }
-    }
-}
-
-private val clock = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
-
-@Composable
-private fun ColumnScope.Conversation(vm: ChatViewModel) {
-    val messages by vm.messages.collectAsStateWithLifecycle(emptyList())
-    val list = rememberLazyListState()
-    val canRetry = !vm.busy && vm.configured && messages.lastOrNull()?.role == "user"
-    val newest = messages.lastOrNull()?.id
-    val follow = remember(newest) { !list.canScrollBackward }
-    LaunchedEffect(newest) {
-        if (follow && newest != null) list.requestScrollToItem(0)
-    }
-    if (messages.isEmpty()) {
-        Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center) {
-            Icon(painterResource(R.drawable.ic_chat), null, Modifier.size(64.dp), tint = Color.Unspecified)
-            Spacer(Modifier.height(14.dp))
-            Text("和${vm.profile.name}聊聊", style = MaterialTheme.typography.titleLarge)
-            Caption(if (vm.configured) "发送第一条消息，测试模型连接" else "请先在设置中填写 API Key")
-        }
-    } else LazyColumn(state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom)) {
-        items(messages.asReversed(), key = { it.id }) { item ->
-            val mine = item.role == "user"
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                Surface(color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(0.84f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start),
-                    shape = RoundedCornerShape(16.dp)) {
-                    Text(item.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
-                }
-                Spacer(Modifier.height(4.dp))
-                Caption(buildString {
-                    append(clock.format(Instant.ofEpochMilli(item.time)))
-                    item.latencyMs?.let { append("  ·  $it ms") }
-                    item.tokens?.let { append("  ·  $it tokens") }
-                })
-            }
-        }
-    }
-    if (canRetry) {
-        TextButton(onClick = vm::retry, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("重新获取回复")
-        }
-    }
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(vm.draft, vm::editDraft, Modifier.weight(1f), maxLines = 4,
-            placeholder = { Text("输入消息") }, shape = RoundedCornerShape(20.dp))
-        Button(onClick = { if (vm.configured) vm.send() else vm.editing = true },
-            enabled = !vm.configured || vm.draft.isNotBlank()) {
-            Text(if (vm.configured) "发送" else "配置")
         }
     }
 }

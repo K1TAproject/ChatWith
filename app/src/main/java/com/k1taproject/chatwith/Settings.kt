@@ -10,8 +10,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class Settings(context: Context) {
-    private val prefs = context.getSharedPreferences("profile", Context.MODE_PRIVATE)
+class Settings(context: Context, val id: Int = 1) {
+    // Keep the original preferences and Keystore entry for upgrades.
+    private val prefs = context.getSharedPreferences(if (id == 1) "profile" else "profile_$id", Context.MODE_PRIVATE)
     val version get() = prefs.getLong("version", 0)
     val hasKey get() = prefs.contains("secret")
 
@@ -55,13 +56,13 @@ class Settings(context: Context) {
         return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
     }
 
-    private fun deviceKey(): SecretKey {
+    private fun deviceKey(): SecretKey = synchronized(Settings::class.java) {
         val alias = "cw_api"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build()
-        return KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(spec) }.generateKey()
+        KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(spec) }.generateKey()
     }
 }

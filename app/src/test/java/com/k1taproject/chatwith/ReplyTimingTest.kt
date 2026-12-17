@@ -11,7 +11,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReplyTimingTest {
-    @Test fun noDeadlineWhileTypingThenFiveSecondsOfSilence() = runTest {
+    @Test fun noDeadlineWhileTypingThenEightSecondsOfSilence() = runTest {
         val timing = ReplyTiming { currentTime }
         val request = launch { timing.awaitRequest() }
         advanceTimeBy(1799)
@@ -20,7 +20,9 @@ class ReplyTimingTest {
             timing.edited(true)
             advanceTimeBy(3000)
         }
-        advanceTimeBy(1999)
+        timing.edited(true)
+        advanceTimeBy(7999)
+        runCurrent()
         assertFalse(request.isCompleted)
         advanceTimeBy(1)
         runCurrent()
@@ -52,10 +54,15 @@ class ReplyTimingTest {
         advanceTimeBy(2000)
         assertFalse(timing.isTyping.value)
         timing.edited(true)
-        advanceTimeBy(4999)
+        advanceTimeBy(7999)
+        runCurrent()
         assertFalse(message.isCompleted)
-        advanceTimeBy(600)
+        assertFalse(timing.isTyping.value)
+        advanceTimeBy(1)
+        runCurrent()
         assertTrue(timing.isTyping.value)
+        advanceTimeBy(599)
+        assertFalse(message.isCompleted)
         advanceTimeBy(1)
         runCurrent()
         assertTrue(message.isCompleted)

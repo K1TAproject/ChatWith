@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
+private const val DRAFT_IDLE_MS = 8_000L
+
 internal fun typingDelay(text: String, elapsed: Long = 0): Long {
     val length = text.codePointCount(0, text.length)
     val range = when {
@@ -31,7 +33,7 @@ class ReplyTiming(private val now: () -> Long = { System.nanoTime() / 1_000_000 
     suspend fun awaitRequest() {
         while (true) {
             val edit = edits.value
-            val wait = edit.time + (if (edit.hasDraft) 5000 else 1800) - now()
+            val wait = edit.time + (if (edit.hasDraft) DRAFT_IDLE_MS else 1800L) - now()
             if (wait <= 0) return
             withTimeoutOrNull(wait) { edits.first { it !== edit } }
         }
@@ -43,7 +45,7 @@ class ReplyTiming(private val now: () -> Long = { System.nanoTime() / 1_000_000 
             while (true) {
                 val edit = edits.value
                 val start = now()
-                val pause = if (edit.hasDraft) edit.time + 5000 - start else 0
+                val pause = if (edit.hasDraft) edit.time + DRAFT_IDLE_MS - start else 0
                 if (pause <= 0 && remaining <= 0) return
                 typing.value = pause <= 0
                 withTimeoutOrNull(if (pause > 0) pause else remaining) { edits.first { it !== edit } }

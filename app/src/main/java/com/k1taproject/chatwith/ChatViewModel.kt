@@ -3,22 +3,91 @@ package com.k1taproject.chatwith
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class ChatViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = (app as ChatApp).store
-    val messages = store.dao.observe()
-    val work = WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(PROBE)
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as ChatApp
+    private fun session(id: Int) = ChatSession(app, app.store(id), viewModelScope)
+    val chats = mutableStateListOf<ChatSession>().apply {
+        for (id in 1..app.count) add(session(id))
+    }
+    val previews = app.dao.previews()
+    var current by mutableStateOf(chats[app.lastChat - 1])
+        private set
+    var listing by mutableStateOf(false)
+    var editor by mutableStateOf<ChatSession?>(null)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+
+    fun open(id: Int) {
+        current = chats.firstOrNull { it.id == id } ?: return
+        app.lastChat = id
+        listing = false
+        edit(null)
+    }
+
+    fun edit(chat: ChatSession?) {
+        error = null
+        editor = chat
+    }
+
+    fun create() {
+        val chat = session(app.count + 1)
+        chat.profile = Profile(name = "", persona = "")
+        edit(chat)
+    }
+
+    fun save(profile: Profile, key: String, remove: Boolean, copy: ChatSession?, enter: Boolean) {
+        val chat = editor ?: return
+        if (saving) return
+        if (chats.any { it.id != chat.id && it.profile.name == profile.name }) {
+            error = "已有同名角色，请换个名字"
+            return
+        }
+        saving = true
+        error = null
+        viewModelScope.launch {
+            try {
+                chat.save(profile, key.trim(), remove, copy)
+                if (chat.id > app.count) {
+                    app.register(chat.id)
+                    chats.add(chat)
+                }
+                if (editor === chat) {
+                    if (enter) open(chat.id) else edit(null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = (e as? ChatError)?.message ?: "保存失败，请检查本机存储和密钥"
+            } finally {
+                saving = false
+            }
+        }
+    }
+}
+
+class ChatSession(private val app: Application, private val store: ChatStore, private val scope: CoroutineScope) {
+    val id = store.id
+    val messages = store.dao.observe(id)
+    val usage = store.dao.usage(id)
+    val lastReply = store.dao.lastReply(id)
+    val work = WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(probeName(id))
     var profile by mutableStateOf(store.settings.profile())
     var configured by mutableStateOf(store.settings.hasKey)
-    var editing by mutableStateOf(!configured)
     var draft by mutableStateOf("")
         private set
     var busy by mutableStateOf(false)
@@ -32,7 +101,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         busy = true
         error = null
-        viewModelScope.launch {
+        scope.launch {
             try {
                 action()
             } catch (e: CancellationException) {
@@ -60,7 +129,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         store.timing.edited(false)
         error = null
         busy = true
-        viewModelScope.launch {
+        scope.launch {
             try {
                 store.appendUser(input)
                 if (current == turn) scheduleReply()
@@ -81,7 +150,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun scheduleReply(immediate: Boolean = false) {
         busy = true
         error = null
-        replyJob = viewModelScope.launch {
+        replyJob = scope.launch {
             try {
                 store.reply(merge = !immediate)
             } catch (e: CancellationException) {
@@ -94,18 +163,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun save(value: Profile, key: String, remove: Boolean) = runAction {
-        store.save(value, key.trim(), remove)
+    suspend fun save(value: Profile, key: String, remove: Boolean, copy: ChatSession?) {
+        val secret = if (copy == null) key else withContext(Dispatchers.IO) {
+            if (value.endpoint != copy.store.settings.profile().endpoint) throw ChatError("连接地址已改变，请重新选择")
+            copy.store.settings.key()
+        }
+        store.save(value, secret, remove)
         profile = value
         configured = store.settings.hasKey
-        editing = false
+        error = null
     }
 
     fun clear() = runAction { store.clear() }
 
     fun schedule(remote: Boolean) {
-        scheduleProbe(getApplication(), remote, store.settings.version)
+        scheduleProbe(app, remote, store.settings.version, id)
     }
 
-    fun cancel() = WorkManager.getInstance(getApplication()).cancelUniqueWork(PROBE)
+    fun cancel() = WorkManager.getInstance(app).cancelUniqueWork(probeName(id))
 }

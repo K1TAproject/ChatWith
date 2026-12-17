@@ -7,7 +7,8 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_rules"
         android:usesCleartextTraffic="false"
-        android:icon="@drawable/ic_chat"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="ChatWith"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
