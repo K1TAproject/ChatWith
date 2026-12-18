@@ -23,7 +23,9 @@ class Settings(context: Context, val id: Int = 1) {
             prefs.getString("model", defaults.model)!!,
             prefs.getString("name", defaults.name)!!,
             prefs.getString("persona", defaults.persona)!!,
-            prefs.getString("memory", "")!!
+            prefs.getString("memory", "")!!,
+            prefs.getInt("budget", DEFAULT_BUDGET),
+            prefs.getString("avatar", null)
         )
     }
 
@@ -31,12 +33,14 @@ class Settings(context: Context, val id: Int = 1) {
         if (profile == profile() && newKey.isEmpty() && !removeKey) return
         if (profile.chatUrl() == null) throw ChatError("请输入 HTTPS 接口地址，不含账号、查询参数或片段")
         if (profile.model.isBlank() || profile.name.isBlank()) throw ChatError("模型和昵称不能为空")
+        if (profile.budget <= 0) throw ChatError("请输入正整数 Token 预算")
         if (newKey.any { it.code !in 33..126 }) throw ChatError("密钥包含无效字符")
         if (hasKey && !removeKey && newKey.isEmpty() && profile.endpoint != profile().endpoint)
             throw ChatError("更换地址后须重新输入密钥，或先删除原密钥")
         val edit = prefs.edit().putString("endpoint", profile.endpoint)
             .putString("model", profile.model).putString("name", profile.name)
             .putString("persona", profile.persona).putString("memory", profile.memory)
+            .putInt("budget", profile.budget).putString("avatar", profile.avatar)
             .putLong("version", version + 1)
         if (removeKey) edit.remove("secret")
         else if (newKey.isNotEmpty()) {
@@ -46,6 +50,11 @@ class Settings(context: Context, val id: Int = 1) {
             edit.putString("secret", Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         if (!edit.commit()) throw ChatError("无法保存配置")
+    }
+
+    fun clear() {
+        val edit = prefs.edit().clear()
+        if (!edit.commit()) throw ChatError("无法删除角色配置")
     }
 
     fun key(): String {

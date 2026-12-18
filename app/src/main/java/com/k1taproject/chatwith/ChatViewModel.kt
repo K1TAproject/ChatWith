@@ -20,10 +20,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ChatApp
     private fun session(id: Int) = ChatSession(app, app.store(id), viewModelScope)
     val chats = mutableStateListOf<ChatSession>().apply {
-        for (id in 1..app.count) add(session(id))
+        for (id in app.chatIds) add(session(id))
     }
     val previews = app.dao.previews()
-    var current by mutableStateOf(chats[app.lastChat - 1])
+    var current by mutableStateOf(chats.first { it.id == app.lastChat })
         private set
     var listing by mutableStateOf(false)
     var editor by mutableStateOf<ChatSession?>(null)
@@ -45,9 +45,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun create() {
-        val chat = session(app.count + 1)
+        val chat = session(app.nextId)
         chat.profile = Profile(name = "", persona = "")
         edit(chat)
+    }
+
+    fun delete(chat: ChatSession) {
+        if (saving || editor !== chat || chat !in chats) return
+        saving = true
+        viewModelScope.launch {
+            try {
+                chat.cancel()
+                app.delete(chat.id)
+                chats.remove(chat)
+                if (chats.isEmpty()) chats.add(session(app.lastChat))
+                if (current === chat) current = chats.first { it.id == app.lastChat }
+                edit(null)
+                listing = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "删除失败，请检查本机存储"
+            } finally {
+                saving = false
+            }
+        }
     }
 
     fun save(profile: Profile, key: String, remove: Boolean, copy: ChatSession?, enter: Boolean) {
@@ -62,7 +84,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 chat.save(profile, key.trim(), remove, copy)
-                if (chat.id > app.count) {
+                if (chat !in chats) {
                     app.register(chat.id)
                     chats.add(chat)
                 }

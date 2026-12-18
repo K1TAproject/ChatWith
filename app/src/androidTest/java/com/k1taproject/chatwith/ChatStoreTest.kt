@@ -35,6 +35,7 @@ class ChatStoreTest {
     private val requests = mutableListOf<JSONObject>()
     private var status = 200
     private var content = "周六见"
+    private var usage = JSONObject().put("total_tokens", 42)
     private val started = CountDownLatch(1)
     private var release = CountDownLatch(0)
     private val client = OkHttpClient.Builder().addInterceptor {
@@ -45,7 +46,7 @@ class ChatStoreTest {
         check(release.await(5, TimeUnit.SECONDS))
         val message = JSONObject().put("content", content)
         val json = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
-            .put("usage", JSONObject().put("total_tokens", 42))
+            .put("usage", usage)
         Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(status)
             .message("mock").body(json.toString().toResponseBody()).build()
     }.build()
@@ -116,6 +117,63 @@ class ChatStoreTest {
         assertEquals(Usage(1, 1, 100, 600.0), db.chat().usage(2).first())
     }
 
+    @Test fun cacheCoverageWeightsOnlyPairedMeasurements() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        usage = JSONObject("""{"prompt_tokens":100,"completion_tokens":12,"total_tokens":112,
+            "prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}""")
+        store.appendUser("你好")
+        store.reply()
+        usage = JSONObject("""{"prompt_tokens":900,"prompt_tokens_details":{"cached_tokens":0}}""")
+        store.reply(settings.version)
+        db.chat().insert(listOf(Message(role = "assistant", text = "旧记录", tokens = 65, latencyMs = 5)))
+        val stats = db.chat().usage(1).first()
+        assertEquals(3L, stats.calls)
+        assertEquals(2L, stats.reported)
+        assertEquals(177L, stats.tokens)
+        assertEquals(2L, stats.cacheCalls)
+        assertEquals(9.0, stats.hitRate!!, 0.001)
+        assertEquals(900, db.chat().recent()[1].detail?.cacheMiss)
+        store.clear()
+        assertNull(db.chat().usage(1).first().hitRate)
+    }
+
+    @Test fun overBudgetKeepsPendingInputAndCanRetry() = runBlocking {
+        val input = "请保留原文".repeat(150)
+        store.save(profile.copy(budget = 500), "fixture-key", false)
+        store.appendUser(input)
+        assertTrue(runCatching { store.reply() }.exceptionOrNull() is ChatError)
+        assertTrue(requests.isEmpty())
+        assertEquals(input, db.chat().unanswered().single().text)
+        store.save(profile.copy(budget = 1500), "", false)
+        store.reply()
+        assertEquals(1500, db.chat().lastReply(1).first()?.detail?.inputBudget)
+        assertTrue(requests.single().getJSONArray("messages").getJSONObject(1).getString("content").endsWith(input))
+    }
+
+    @Test fun deletingDuringReplyErasesOnlyThatRole() = runBlocking {
+        store.save(profile.copy(avatar = "local-avatar", budget = 8000), "fixture-key", false)
+        assertEquals("local-avatar", Settings(context).profile().avatar)
+        val other = ChatStore(db.chat(), Settings(context, 2), ChatApi(client))
+        other.save(profile, "fixture-second", false)
+        other.appendUser("保留")
+        store.appendUser("测试")
+        release = CountDownLatch(1)
+        val response = async { runCatching { store.reply() } }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { started.await(3, TimeUnit.SECONDS) })
+            store.delete()
+        } finally {
+            release.countDown()
+        }
+        assertTrue(response.await().isFailure)
+        assertFalse(requests.single().toString().contains("local-avatar"))
+        assertFalse(settings.hasKey)
+        assertEquals(Profile(), settings.profile())
+        assertTrue(db.chat().recent().isEmpty())
+        assertEquals("保留", db.chat().recent(chatId = 2).single().text)
+        assertEquals("fixture-second", other.settings.key())
+    }
+
     @Test fun multiTurnAndProactiveMessage() = runBlocking {
         store.save(profile, "fixture-key", false)
         store.appendUser("哪天见")
@@ -126,7 +184,7 @@ class ChatStoreTest {
         assertTrue(second.getJSONObject(0).getString("content").contains(profile.memory))
         assertEquals("哪天见", second.getJSONObject(1).getString("content"))
         assertEquals("周六见", second.getJSONObject(2).getString("content"))
-        assertEquals("在哪见", second.getJSONObject(3).getString("content"))
+        assertEquals("在哪见", second.getJSONObject(3).getString("content").substringAfter("【用户消息】\n"))
         store.reply(settings.version)
         assertEquals(5, db.chat().recent().size)
         store.clear()
@@ -147,7 +205,7 @@ class ChatStoreTest {
         }
         response.await()
         val messages = requests.single().getJSONArray("messages")
-        assertEquals("第一条\n第二条", messages.getJSONObject(1).getString("content"))
+        assertEquals("第一条\n第二条", messages.getJSONObject(1).getString("content").substringAfter("【用户消息】\n"))
     }
 
     @Test fun showsMessageBeforeReply() = runBlocking {
@@ -182,7 +240,7 @@ class ChatStoreTest {
         store.reply()
         val messages = requests.last().getJSONArray("messages")
         assertEquals(2, messages.length())
-        assertEquals("等一下\n还有一件事\n周六见", messages.getJSONObject(1).getString("content"))
+        assertEquals("等一下\n还有一件事\n周六见", messages.getJSONObject(1).getString("content").substringAfter("【用户消息】\n"))
         assertEquals(listOf("user", "user", "user", "assistant"), db.chat().recent().asReversed().map { it.role })
         assertEquals(2, requests.size)
     }
@@ -211,15 +269,16 @@ class ChatStoreTest {
         assertEquals(2, db.chat().recent().size)
     }
 
-    @Test fun limitsApiHistoryWithoutDeletingOldMessages() = runBlocking {
+    @Test fun shortHistorySpansPagesWithoutDeletingOldMessages() = runBlocking {
         store.save(profile, "fixture-key", false)
-        db.chat().insert((1..24).map { Message(role = if (it % 2 == 1) "user" else "assistant", text = "$it") })
+        db.chat().insert((1..100).map { Message(role = if (it % 2 == 1) "user" else "assistant", text = "$it") })
         store.appendUser("继续")
         store.reply()
         val messages = requests.single().getJSONArray("messages")
-        assertEquals(22, messages.length())
-        assertEquals("5", messages.getJSONObject(1).getString("content"))
-        assertEquals("24", messages.getJSONObject(20).getString("content"))
+        assertEquals(102, messages.length())
+        assertEquals("1", messages.getJSONObject(1).getString("content"))
+        assertEquals("100", messages.getJSONObject(100).getString("content"))
+        assertEquals(102, db.chat().observe().first().size)
     }
 
     @Test fun queuePersistsEachBubbleOnlyWhenDelivered() = runBlocking {
@@ -234,6 +293,7 @@ class ChatStoreTest {
         assertEquals(listOf("嗯", "上\n下", "好"), rows.map { it.text })
         assertTrue(rows.zipWithNext().all { (a,b) -> b.id > a.id && b.time > a.time })
         assertEquals(42, rows.mapNotNull { it.tokens }.single())
+        assertEquals(DEFAULT_BUDGET, rows.mapNotNull { it.detail }.single().inputBudget)
         assertEquals(1, rows.count { it.latencyMs != null })
         assertEquals(1, requests.size)
     }
@@ -253,7 +313,7 @@ class ChatStoreTest {
         val context = requests.last().getJSONArray("messages")
         assertEquals(4, context.length())
         assertEquals("啊？", context.getJSONObject(2).getString("content"))
-        assertEquals("找到了", context.getJSONObject(3).getString("content"))
+        assertEquals("找到了", context.getJSONObject(3).getString("content").substringAfter("【用户消息】\n"))
         assertEquals(4, db.chat().recent().size)
     }
 }

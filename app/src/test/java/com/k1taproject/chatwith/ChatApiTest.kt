@@ -27,7 +27,7 @@ class ChatApiTest {
 
     @Test fun packsMemoryIdentityAndRecentConversation() {
         val history = listOf(Message(role = "user", text = "周几"), Message(role = "assistant", text = "周六"))
-        val body = ChatApi().request(profile, history, "确定吗")
+        val body = ChatContext(profile, "确定吗").request(history)
         assertEquals(profile.model, body.getString("model"))
         val messages = body.getJSONArray("messages")
         val system = messages.getJSONObject(0).getString("content")
@@ -35,7 +35,8 @@ class ChatApiTest {
         assertEquals(4, messages.length())
         assertEquals("周几", messages.getJSONObject(1).getString("content"))
         assertEquals("assistant", messages.getJSONObject(2).getString("role"))
-        assertEquals("确定吗", messages.getJSONObject(3).getString("content"))
+        assertFalse(system.contains("当地时间"))
+        assertTrue(messages.getJSONObject(3).getString("content").endsWith("【用户消息】\n确定吗"))
     }
 
     private fun api(code: Int, body: String) = ChatApi(OkHttpClient.Builder().addInterceptor {
@@ -64,7 +65,7 @@ class ChatApiTest {
 
     @Test fun readsResponseAndUsage() = runBlocking {
         val api = api(200, """{"choices":[{"message":{"content":" 你好 "}}],"usage":{"total_tokens":56}}""")
-        val answer = api.reply(profile, "local-test", emptyList(), "hi")
+        val answer = api.reply(profile, "local-test", emptyList(), ChatContext(profile, "hi"))
         assertEquals(listOf("你好"), answer.messages)
         assertEquals(56, answer.tokens)
         assertNotNull(answer.latencyMs)
@@ -72,7 +73,7 @@ class ChatApiTest {
 
     @Test fun missingUsageIsNotZero() = runBlocking {
         val api = api(200, """{"choices":[{"message":{"content":"早"}}]}""")
-        assertNull(api.reply(profile, "local-test", emptyList(), null).tokens)
+        assertNull(api.reply(profile, "local-test", emptyList(), ChatContext(profile, null)).tokens)
     }
 
     @Test fun reportsNetworkFailureWithoutLeakingExceptionDetails() {
@@ -80,7 +81,7 @@ class ChatApiTest {
             java.net.SocketTimeoutException("secret"), javax.net.ssl.SSLException("secret"))) {
             val api = ChatApi(OkHttpClient.Builder().addInterceptor { throw failure }.build())
             val error = assertThrows(ChatError::class.java) {
-                runBlocking { api.reply(profile, "secret", emptyList(), "hi") }
+                runBlocking { api.reply(profile, "secret", emptyList(), ChatContext(profile, "hi")) }
             }
             assertFalse(error.message!!.contains("secret"))
         }
@@ -89,14 +90,14 @@ class ChatApiTest {
     @Test fun ignoresProviderErrorTextAndBadResponses() {
         for (code in listOf(301, 401, 403, 402, 404, 429, 500, 200)) {
             val failure = assertThrows(ChatError::class.java) {
-                runBlocking { api(code, "local-test").reply(profile, "local-test", emptyList(), "hi") }
+                runBlocking { api(code, "local-test").reply(profile, "local-test", emptyList(), ChatContext(profile, "hi")) }
             }
             assertFalse(failure.message!!.contains("local-test"))
         }
         assertThrows(ChatError::class.java) {
             runBlocking {
                 api(200, """{"choices":[{"message":{"content":null}}]}""")
-                    .reply(profile, "local-test", emptyList(), "hi")
+                    .reply(profile, "local-test", emptyList(), ChatContext(profile, "hi"))
             }
         }
     }

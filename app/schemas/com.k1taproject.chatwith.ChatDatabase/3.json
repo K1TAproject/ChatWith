@@ -1,0 +1,112 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "b3d10227e226a67ed87c3f3c050e81cc",
+    "entities": [
+      {
+        "tableName": "Message",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `role` TEXT NOT NULL, `text` TEXT NOT NULL, `time` INTEGER NOT NULL, `tokens` INTEGER, `latencyMs` INTEGER, `chatId` INTEGER NOT NULL DEFAULT 1, `estimatedInput` INTEGER, `inputBudget` INTEGER, `inputTokens` INTEGER, `outputTokens` INTEGER, `cacheHit` INTEGER, `cacheMiss` INTEGER, `offPeakYuan` REAL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "role",
+            "columnName": "role",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "text",
+            "columnName": "text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "time",
+            "columnName": "time",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tokens",
+            "columnName": "tokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "latencyMs",
+            "columnName": "latencyMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "chatId",
+            "columnName": "chatId",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "detail.estimatedInput",
+            "columnName": "estimatedInput",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.inputBudget",
+            "columnName": "inputBudget",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.inputTokens",
+            "columnName": "inputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.outputTokens",
+            "columnName": "outputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.cacheHit",
+            "columnName": "cacheHit",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.cacheMiss",
+            "columnName": "cacheMiss",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "detail.offPeakYuan",
+            "columnName": "offPeakYuan",
+            "affinity": "REAL"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_Message_chatId",
+            "unique": false,
+            "columnNames": [
+              "chatId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_Message_chatId` ON `${TABLE_NAME}` (`chatId`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b3d10227e226a67ed87c3f3c050e81cc')"
+    ]
+  }
+}

@@ -162,11 +162,7 @@ private fun ChatList(vm: ChatViewModel) {
             Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable { vm.open(chat.id) }.padding(start = 17.dp, top = 20.dp, bottom = 20.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(46.dp).background(if (current) colors.primary else colors.surfaceVariant, CircleShape),
-                        contentAlignment = Alignment.Center) {
-                        val initial = name.substring(0, name.offsetByCodePoints(0, 1))
-                        Text(initial, color = if (current) colors.onPrimary else colors.onSurface, fontSize = 18.sp)
-                    }
+                    Avatar(name, chat.profile.avatar, current)
                     Spacer(Modifier.width(13.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -304,6 +300,22 @@ private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
+private fun Fold(title: String, hint: String, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))) {
+        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            if (!expanded) Caption(hint)
+            Spacer(Modifier.width(12.dp))
+            Caption(if (expanded) "收起  −" else "展开  ＋")
+        }
+        if (expanded) Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    }
+}
+
+@Composable
 private fun UsagePanel(chat: ChatSession) {
     val usage by chat.usage.collectAsStateWithLifecycle(null)
     val latest by chat.lastReply.collectAsStateWithLifecycle(null)
@@ -321,11 +333,29 @@ private fun UsagePanel(chat: ChatSession) {
                     }
                 }
             }
-            latest?.let {
-                val tokens = it.tokens?.let { count -> "$count Token" } ?: "未返回用量"
-                Caption("上次回复　${it.latencyMs} ms  ·  $tokens")
+            val rate = stats.hitRate?.let { "%.1f%%".format(it) } ?: "暂无数据"
+            Fold("用量明细", "缓存命中 $rate") {
+                Caption("总量覆盖 ${stats.reported}/${stats.calls} 轮 · 缓存覆盖 ${stats.cacheCalls}/${stats.calls} 轮")
+                if (stats.cacheCalls > 0) Caption("累计命中 ${stats.hits} / ${stats.hits + stats.misses} 输入 Token · $rate")
+                else Caption("暂无可计算命中率的缓存数据")
+                latest?.let { reply ->
+                    HorizontalDivider()
+                    Text("上次回复 · ${reply.latencyMs} ms", style = MaterialTheme.typography.bodyMedium)
+                    val d = reply.detail
+                    fun count(value: Int?) = value?.toString() ?: "未返回"
+                    Caption("输入 ${count(d?.inputTokens)} · 输出 ${count(d?.outputTokens)} · 总计 ${count(reply.tokens)}")
+                    Caption("缓存命中 ${count(d?.cacheHit)} · 未命中 ${count(d?.cacheMiss)}")
+                    if (d?.estimatedInput != null && d.inputBudget != null) {
+                        val ratio = d.estimatedInput.toFloat() / d.inputBudget
+                        Caption("本地预估 ${d.estimatedInput} / ${d.inputBudget} Token · 预算占用 ${"%.1f%%".format(100 * ratio)}")
+                        LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth())
+                    }
+                    d?.offPeakYuan?.let {
+                        Caption("DeepSeek 参考费用 · 空闲 ¥%.8f / 高峰 ¥%.8f".format(it, it * 2))
+                    }
+                }
+                Caption("只统计已送达的回复。取消或失败的请求也可能计费，以服务商账单为准。")
             }
-            if (stats.reported < stats.calls) Caption("有 ${stats.calls - stats.reported} 轮未返回用量，累计只包含已报告的 Token。")
         }
     }
 }
@@ -336,15 +366,23 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
     var profile by remember { mutableStateOf(chat.profile) }
     var key by remember { mutableStateOf("") }
     var remove by remember { mutableStateOf(false) }
+    var budget by remember { mutableStateOf(profile.budget.toString()) }
+    var loadingAvatar by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var copy by remember { mutableStateOf<ChatSession?>(null) }
     var menu by remember { mutableStateOf(false) }
     val sources = vm.chats.filter { it != chat && it.configured }
     fun save(enter: Boolean) {
-        vm.save(profile.copy(name = profile.name.trim()), key, remove, copy, enter)
+        val value = budget.toIntOrNull()
+        if (value == null || value <= 0) {
+            vm.error = "请输入有效的正整数 Token 预算"
+            return
+        }
+        vm.save(profile.copy(name = profile.name.trim(), budget = value), key, remove, copy, enter)
     }
     Header(if (creating) "新建角色" else "角色设置", { if (!vm.saving) vm.edit(null) }) {
-        TextButton(onClick = { save(false) }, enabled = !vm.saving) { Text("保存") }
+        TextButton(onClick = { save(false) }, enabled = !vm.saving && !loadingAvatar) { Text("保存") }
     }
     if (vm.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
     vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
@@ -352,16 +390,24 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
         verticalArrangement = Arrangement.spacedBy(22.dp)) {
         if (!creating) UsagePanel(chat)
         Panel("聊天对象") {
+            AvatarPicker(profile.name, profile.avatar, loadingAvatar, { loadingAvatar = it }) {
+                profile = profile.copy(avatar = it)
+            }
             OutlinedTextField(profile.name, { profile = profile.copy(name = it) },
                 Modifier.fillMaxWidth(), label = { Text("昵称") }, singleLine = true)
-            OutlinedTextField(profile.persona, { profile = profile.copy(persona = it) },
-                Modifier.fillMaxWidth(), label = { Text("性格与说话习惯") }, minLines = 2)
-            OutlinedTextField(profile.memory, { profile = profile.copy(memory = it) },
-                Modifier.fillMaxWidth(), label = { Text("手写记忆（可选）") },
-                placeholder = { Text("比如，我周六要去取胶卷") }, minLines = 2)
+            Fold("性格与说话习惯", "${profile.persona.length} 字") {
+                OutlinedTextField(profile.persona, { profile = profile.copy(persona = it) },
+                    Modifier.fillMaxWidth(), placeholder = { Text("描述角色的性格、语气和表达习惯") },
+                    minLines = 4, maxLines = 9)
+            }
+            Fold("手写记忆", if (profile.memory.isBlank()) "可选" else "${profile.memory.length} 字") {
+                OutlinedTextField(profile.memory, { profile = profile.copy(memory = it) },
+                    Modifier.fillMaxWidth(), placeholder = { Text("比如，我周六要去取胶卷") },
+                    minLines = 4, maxLines = 9)
+            }
         }
         Panel("API 连接") {
-            Caption("手机直连所选服务，发送本角色的设定、记忆和最近 20 条消息。更换服务会沿用本角色历史。")
+            Caption("手机直连所选服务，发送本角色的设定、记忆和预算内的近期消息。更换服务会沿用本角色历史。")
             if (sources.isNotEmpty()) Box {
                 OutlinedButton(onClick = { menu = true }) {
                     Text(copy?.let { "复制自${it.profile.name} · 更改" } ?: "从已有角色复制连接")
@@ -410,17 +456,38 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
                 }
             }
         }
+        Panel("上下文") {
+            OutlinedTextField(budget, { budget = it.filter { c -> c in '0'..'9' } },
+                Modifier.fillMaxWidth(), singleLine = true, label = { Text("输入软预算 · Token") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Caption("本机估算每轮输入，优先保留设定、记忆和本轮消息。超出时减少历史，不删除聊天记录。请为模型输出留出空间。")
+        }
         Button(onClick = { save(true) }, modifier = Modifier.fillMaxWidth().height(50.dp),
-            enabled = !vm.saving, shape = RoundedCornerShape(14.dp)) {
+            enabled = !vm.saving && !loadingAvatar, shape = RoundedCornerShape(14.dp)) {
             Text(if (creating) "创建并进入聊天" else "保存并进入聊天")
         }
         if (!creating) {
-            ProbePanel(chat, unchanged = profile == chat.profile && key.isBlank() && !remove && copy == null)
-            TextButton(onClick = { confirm = true }, enabled = !chat.busy && !vm.saving) {
-                Text("清空本会话记录", color = MaterialTheme.colorScheme.error)
+            ProbePanel(chat, unchanged = profile == chat.profile && budget.toIntOrNull() == profile.budget && key.isBlank() && !remove && copy == null)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { confirm = true }, enabled = !chat.busy && !vm.saving) {
+                    Text("清空本会话记录")
+                }
+                TextButton(onClick = { deleting = true }, enabled = !vm.saving) {
+                    Text("删除角色", color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false },
+        title = { Text("删除角色「${chat.profile.name}」？") },
+        text = {
+            Text("将永久删除该角色的头像、设定、记忆、API 配置、聊天和统计，并取消后台测试。此操作无法撤销。" +
+                if (vm.chats.size == 1) "删除后将创建一个未配置的新会话。" else "其他角色不受影响。")
+        },
+        confirmButton = { TextButton(onClick = { deleting = false; vm.delete(chat) }) {
+            Text("确认删除", color = MaterialTheme.colorScheme.error)
+        } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("清空与${chat.profile.name}的聊天记录？") },
         text = { Text("本会话的回复统计也会清空。角色设定、手写记忆和密钥会保留。此操作无法撤销。") },

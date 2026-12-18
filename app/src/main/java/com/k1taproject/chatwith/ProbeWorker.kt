@@ -44,6 +44,7 @@ class ProbeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         val app = applicationContext as ChatApp
         val chatId = inputData.getInt("chatId", 1)
+        if (chatId !in app.chatIds) return Result.success()
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "后台测试", NotificationManager.IMPORTANCE_DEFAULT))
         if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(CHANNEL).importance == 0)
@@ -68,7 +69,7 @@ class ProbeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             .setSmallIcon(R.drawable.ic_chat)
             .setContentTitle("ChatWith").setContentText(content)
             .setContentIntent(open).setAutoCancel(true).build()
-        manager.notify(chatId, notification)
+        if (chatId in app.chatIds) manager.notify(chatId, notification)
         return Result.success(report(content))
     }
 }

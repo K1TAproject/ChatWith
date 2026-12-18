@@ -13,7 +13,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.UnknownHostException
-import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -22,7 +21,9 @@ data class Profile(
     val model: String = "deepseek-flash",
     val name: String = "小满",
     val persona: String = "说话随意，有自己的想法，喜欢摄影。用简短的中文聊天。",
-    val memory: String = ""
+    val memory: String = "",
+    val budget: Int = DEFAULT_BUDGET,
+    val avatar: String? = null
 ) {
     fun chatUrl() = endpoint.toHttpUrlOrNull()?.takeIf {
         it.isHttps && it.username.isEmpty() && it.password.isEmpty() &&
@@ -34,7 +35,7 @@ data class Profile(
 
 class ChatError(message: String) : Exception(message)
 
-data class ModelReply(val messages: List<String>, val latencyMs: Long, val tokens: Int?)
+data class ModelReply(val messages: List<String>, val latencyMs: Long, val tokens: Int?, val detail: TokenDetail)
 
 internal fun parseMessages(content: String): List<String> {
     val text = content.trim().replaceFirst(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
@@ -76,38 +77,19 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
     .readTimeout(85, TimeUnit.SECONDS)
     .build()
 ) {
-    fun request(profile: Profile, history: List<Message>, input: String?): JSONObject {
-        val context = buildString {
-            appendLine("你是 ${profile.name}，正在和用户一对一聊天。只输出本次要发的消息。")
-            appendLine("角色设定：${profile.persona}")
-            appendLine("用户可能连发几条消息，请结合起来回应。只输出 JSON 对象，例如 {\"messages\":[\"啊？\",\"后来呢\"]}。")
-            appendLine("messages 中每个字符串是一条独立的聊天消息。按内容决定条数，一条即可时只发一条。单条内部换行用 \\n 转义。不要输出代码围栏或解释。")
-            if (profile.memory.isNotBlank()) appendLine("用户提供的记忆，仅在相关时使用：${profile.memory}")
-            append("用户当地时间：${LocalDateTime.now().withNano(0)}")
-        }
-        val messages = JSONArray()
-        fun add(role: String, content: String) {
-            messages.put(JSONObject().put("role", role).put("content", content))
-        }
-        add("system", context)
-        history.forEach { add(it.role, it.text) }
-        add("user", input ?: "【应用触发】请结合当前时间和已有聊天，自然地主动发一条短消息。不要虚构共同经历。")
-        return JSONObject().put("model", profile.model).put("messages", messages)
-    }
-
-    suspend fun reply(profile: Profile, key: String, history: List<Message>, input: String?): ModelReply {
+    internal suspend fun reply(profile: Profile, key: String, history: List<Message>, context: ChatContext): ModelReply {
         val url = profile.chatUrl() ?: throw ChatError("请检查 HTTPS 地址")
         if (key.isBlank() || key.any { it.code !in 33..126 }) throw ChatError("请检查 API Key")
-        val body = request(profile, history, input).toString().toRequestBody("application/json".toMediaType())
+        val body = context.request(history).toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(url).header("Authorization", "Bearer $key").post(body).build()
         val call = client.newCall(request)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
-            continuation.resumeWith(runCatching { execute(call) })
+            continuation.resumeWith(runCatching { execute(call, profile, context.estimate(history)) })
         }
     }
 
-    private fun execute(call: Call): ModelReply {
+    private fun execute(call: Call, profile: Profile, estimate: Int): ModelReply {
         val start = System.nanoTime()
         try {
             call.execute().use { response ->
@@ -122,10 +104,12 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 val text = json.optJSONArray("choices")?.optJSONObject(0)
                     ?.optJSONObject("message")?.opt("content") as? String
                 if (text.isNullOrBlank()) throw ChatError("没有收到可用的文本回复")
-                val tokens = json.optJSONObject("usage")?.optInt("total_tokens", -1)?.takeIf { it >= 0 }
+                val usage = json.optJSONObject("usage")
+                val tokens = usage.count("total_tokens")
+                val detail = tokenDetail(usage, profile, estimate)
                 val messages = parseMessages(text)
                 if (messages.isEmpty()) throw ChatError("未能解析出聊天消息，请重试")
-                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens)
+                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail)
             }
         } catch (e: IOException) {
             throw ChatError(when (e) {
