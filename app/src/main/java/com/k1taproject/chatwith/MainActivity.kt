@@ -150,7 +150,10 @@ private fun ChatList(vm: ChatViewModel) {
     val previews by vm.previews.collectAsStateWithLifecycle(emptyList())
     val latest = remember(previews) { previews.associateBy { it.chatId } }
     Header("会话", { vm.listing = false }) {
-        Action(R.drawable.cw_add, "新建角色", vm::create)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ImportRole(vm)
+            Action(R.drawable.cw_add, "新建角色", vm::create)
+        }
     }
     val colors = MaterialTheme.colorScheme
     LazyColumn(Modifier.fillMaxWidth()) {
@@ -345,9 +348,11 @@ private fun UsagePanel(chat: ChatSession) {
                     fun count(value: Int?) = value?.toString() ?: "未返回"
                     Caption("输入 ${count(d?.inputTokens)} · 输出 ${count(d?.outputTokens)} · 总计 ${count(reply.tokens)}")
                     Caption("缓存命中 ${count(d?.cacheHit)} · 未命中 ${count(d?.cacheMiss)}")
-                    if (d?.estimatedInput != null && d.inputBudget != null) {
-                        val ratio = d.estimatedInput.toFloat() / d.inputBudget
-                        Caption("本地预估 ${d.estimatedInput} / ${d.inputBudget} Token · 预算占用 ${"%.1f%%".format(100 * ratio)}")
+                    val estimated = d?.estimatedInput
+                    val budget = d?.inputBudget
+                    if (estimated != null && budget != null) {
+                        val ratio = estimated.toFloat() / budget
+                        Caption("本地预估 $estimated / $budget Token · 预算占用 ${"%.1f%%".format(100 * ratio)}")
                         LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth())
                     }
                     d?.offPeakYuan?.let {
@@ -467,6 +472,7 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
             Text(if (creating) "创建并进入聊天" else "保存并进入聊天")
         }
         if (!creating) {
+            ExportRole(chat)
             ProbePanel(chat, unchanged = profile == chat.profile && budget.toIntOrNull() == profile.budget && key.isBlank() && !remove && copy == null)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { confirm = true }, enabled = !chat.busy && !vm.saving) {

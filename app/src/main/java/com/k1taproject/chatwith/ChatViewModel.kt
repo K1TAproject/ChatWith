@@ -12,8 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -48,6 +46,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val chat = session(app.nextId)
         chat.profile = Profile(name = "", persona = "")
         edit(chat)
+    }
+
+    fun importCopy(copy: RoleCopy, name: String, result: (String?) -> Unit) {
+        if (saving) return
+        saving = true
+        viewModelScope.launch {
+            try {
+                val id = app.importCopy(copy, name)
+                chats.add(session(id))
+                result(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                result((e as? ChatError)?.message ?: "导入失败，原会话已保留")
+            } finally {
+                saving = false
+            }
+        }
     }
 
     fun delete(chat: ChatSession) {
@@ -102,7 +118,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 }
 
-class ChatSession(private val app: Application, private val store: ChatStore, private val scope: CoroutineScope) {
+class ChatSession(private val app: Application, private val store: ChatStore, private val scope: CoroutineScope) : ConversationSession(store, scope) {
     val id = store.id
     val messages = store.dao.observe(id)
     val usage = store.dao.usage(id)
@@ -110,14 +126,11 @@ class ChatSession(private val app: Application, private val store: ChatStore, pr
     val work = WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(probeName(id))
     var profile by mutableStateOf(store.settings.profile())
     var configured by mutableStateOf(store.settings.hasKey)
-    var draft by mutableStateOf("")
-        private set
-    var busy by mutableStateOf(false)
-        private set
-    val isTyping = store.timing.isTyping
-    private var turn = 0L
-    private var replyJob: Job? = null
-    var error by mutableStateOf<String?>(null)
+    override var draft by mutableStateOf("")
+        protected set
+    override var busy by mutableStateOf(false)
+        protected set
+    override var error by mutableStateOf<String?>(null)
 
     private fun runAction(action: suspend () -> Unit) {
         if (busy) return
@@ -136,55 +149,6 @@ class ChatSession(private val app: Application, private val store: ChatStore, pr
         }
     }
 
-    fun editDraft(value: String) {
-        if (draft == value) return
-        draft = value
-        store.timing.edited(value.isNotEmpty())
-    }
-
-    fun send() {
-        val input = draft.trim()
-        if (input.isEmpty()) return
-        replyJob?.cancel()
-        val current = ++turn
-        draft = ""
-        store.timing.edited(false)
-        error = null
-        busy = true
-        scope.launch {
-            try {
-                store.appendUser(input)
-                if (current == turn) scheduleReply()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                editDraft(listOf(input, draft).filter { it.isNotBlank() }.joinToString("\n"))
-                error = "本地保存失败，消息已放回输入框"
-                if (current == turn) busy = false
-            }
-        }
-    }
-
-    fun retry() {
-        if (!busy) scheduleReply(immediate = true)
-    }
-
-    private fun scheduleReply(immediate: Boolean = false) {
-        busy = true
-        error = null
-        replyJob = scope.launch {
-            try {
-                store.reply(merge = !immediate)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (isActive) error = (e as? ChatError)?.message ?: "获取回复失败，请重试"
-            } finally {
-                if (isActive) busy = false
-            }
-        }
-    }
-
     suspend fun save(value: Profile, key: String, remove: Boolean, copy: ChatSession?) {
         val secret = if (copy == null) key else withContext(Dispatchers.IO) {
             if (value.endpoint != copy.store.settings.profile().endpoint) throw ChatError("连接地址已改变，请重新选择")
@@ -195,6 +159,8 @@ class ChatSession(private val app: Application, private val store: ChatStore, pr
         configured = store.settings.hasKey
         error = null
     }
+
+    suspend fun export() = store.exportRole()
 
     fun clear() = runAction { store.clear() }
 

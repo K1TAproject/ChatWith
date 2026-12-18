@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "ChatWith"
-include(":app")
+include(":app", ":shared", ":desktop")

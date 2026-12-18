@@ -105,6 +105,18 @@ class ChatStoreTest {
         assertEquals(2, db.chat().recent().size)
     }
 
+    @Test fun structuredAndPlainTextMatchDesktop() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        for ((input, reply) in listOf("第一轮" to """{"messages":["好","回头见"]}""", "第二轮" to "好\n回头见")) {
+            content = reply
+            store.appendUser(input)
+            store.reply()
+            assertEquals(listOf("回头见", "好", input), db.chat().recent().take(3).map { it.text })
+        }
+        assertEquals(2, requests.size)
+        assertEquals(2L, db.chat().usage(1).first().calls)
+    }
+
     @Test fun usageCountsFirstBubbleAndSkipsUnreportedTokens() = runBlocking {
         db.chat().insert(listOf(
             Message(role = "assistant", text = "一", latencyMs = 200, tokens = 42),

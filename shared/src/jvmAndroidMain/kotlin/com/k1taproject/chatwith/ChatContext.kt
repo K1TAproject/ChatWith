@@ -4,8 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDateTime
 
-const val DEFAULT_BUDGET = 10_200
-
 // Approximate, including per-message framing. Never use this for billing.
 internal fun messageTokens(text: String): Int {
     var quarters = 0L
@@ -29,7 +27,7 @@ internal fun Profile.deepSeekModel(): String? {
     }
 }
 
-internal class ChatContext(profile: Profile, input: String?, now: LocalDateTime = LocalDateTime.now()) {
+class ChatContext(private val profile: Profile, private val input: String?, private val now: LocalDateTime = LocalDateTime.now()) {
     private val system = buildString {
         appendLine("你正在和用户一对一聊天。只输出本次要发的消息。")
         appendLine("用户可能连发几条消息，请结合起来回应。只输出 JSON 对象，例如 {\"messages\":[\"啊？\",\"后来呢\"]}。")
@@ -50,8 +48,34 @@ internal class ChatContext(profile: Profile, input: String?, now: LocalDateTime 
             "角色设定、手写记忆和本轮输入合计约 $required Token，超过可用输入预算 $limit。请精简设定或调整预算后重试，消息已保留。")
     }
 
+    private var clipped = false
+    private var aligned = false
+
+    internal fun view(history: List<Message>, available: Int, secret: String): RequestView {
+        fun clean(text: String) = text.redact(secret)
+        val json = request(history)
+        val rows = json.getJSONArray("messages")
+        val parts = (0 until rows.length()).map {
+            val row = rows.getJSONObject(it)
+            row.getString("role") + "\n" + clean(row.getString("content"))
+        }
+        val reason = when {
+            aligned -> "超出预算，移出较早完整轮次并对齐前缀"
+            clipped -> "超出预算，移出较早轮次，不拆分对话"
+            else -> "全部保留"
+        }
+        val segments = linkedMapOf("系统规则与角色" to messageTokens(system) - (if (profile.memory.isBlank()) 0 else messageTokens(profile.memory) - 4),
+            "手写记忆" to (messageTokens(profile.memory) - 4),
+            "近期历史" to history.sumOf { messageTokens(it.text) },
+            "合并输入" to (messageTokens(input.orEmpty()) - 4),
+            "时间与协议" to (messageTokens(current) - messageTokens(input.orEmpty()) + 7))
+        return RequestView(clean(model), clean(system), clean(profile.persona), clean(profile.memory),
+            clean(input.orEmpty()), now.withNano(0).toString(), clean(json.toString(2)), parts,
+            history.size, available, reason, estimate(history), profile.budget, segments)
+    }
+
     // Read newest first. If a turn straddles a page, keep reading until its start is known.
-    suspend fun selectHistory(before: Long, page: suspend (Long) -> List<Message>): List<Message> {
+    suspend fun selectHistory(before: Long, available: Int? = null, page: suspend (Long) -> List<Message>): List<Message> {
         val rows = mutableListOf<Message>()
         var used = required
         var complete = 0
@@ -64,13 +88,16 @@ internal class ChatContext(profile: Profile, input: String?, now: LocalDateTime 
                 val newer = rows.lastOrNull()
                 if (row.role == "assistant" && (newer?.role == "user" || newer?.latencyMs != null)) {
                     // Prefer a stable turn boundary within the newest block of 16 IDs.
-                    if (complete > 0 && rows[complete - 1].id / 16 != newer.id / 16) blockEnd = complete
+                    fun block(n: Int) = (available?.let { it - n + 1L } ?: rows[n - 1].id) / 16
+                    if (complete > 0 && block(complete) != block(rows.size)) blockEnd = complete
                     complete = rows.size
                 }
                 val size = messageTokens(row.text)
                 if (size > limit - used) {
                     // Don't sacrifice more than a fifth of the available messages for prefix stability.
                     val count = if (blockEnd >= complete - complete / 5) blockEnd else complete
+                    clipped = true
+                    aligned = count < complete
                     return rows.take(count).asReversed()
                 }
                 rows.add(row)

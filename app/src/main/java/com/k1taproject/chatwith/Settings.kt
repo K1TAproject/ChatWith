@@ -10,13 +10,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class Settings(context: Context, val id: Int = 1) {
+class Settings(context: Context, override val id: Int = 1) : RoleSettings {
     // Keep the original preferences and Keystore entry for upgrades.
     private val prefs = context.getSharedPreferences(if (id == 1) "profile" else "profile_$id", Context.MODE_PRIVATE)
-    val version get() = prefs.getLong("version", 0)
-    val hasKey get() = prefs.contains("secret")
+    override val version get() = prefs.getLong("version", 0)
+    override val hasKey get() = prefs.contains("secret")
 
-    fun profile(): Profile {
+    override fun profile(): Profile {
         val defaults = Profile()
         return Profile(
             prefs.getString("endpoint", defaults.endpoint)!!,
@@ -29,12 +29,9 @@ class Settings(context: Context, val id: Int = 1) {
         )
     }
 
-    fun save(profile: Profile, newKey: String, removeKey: Boolean) {
+    override fun save(profile: Profile, newKey: String, removeKey: Boolean) {
         if (profile == profile() && newKey.isEmpty() && !removeKey) return
-        if (profile.chatUrl() == null) throw ChatError("请输入 HTTPS 接口地址，不含账号、查询参数或片段")
-        if (profile.model.isBlank() || profile.name.isBlank()) throw ChatError("模型和昵称不能为空")
-        if (profile.budget <= 0) throw ChatError("请输入正整数 Token 预算")
-        if (newKey.any { it.code !in 33..126 }) throw ChatError("密钥包含无效字符")
+        validateProfile(profile, newKey)
         if (hasKey && !removeKey && newKey.isEmpty() && profile.endpoint != profile().endpoint)
             throw ChatError("更换地址后须重新输入密钥，或先删除原密钥")
         val edit = prefs.edit().putString("endpoint", profile.endpoint)
@@ -52,12 +49,12 @@ class Settings(context: Context, val id: Int = 1) {
         if (!edit.commit()) throw ChatError("无法保存配置")
     }
 
-    fun clear() {
+    override fun clear() {
         val edit = prefs.edit().clear()
         if (!edit.commit()) throw ChatError("无法删除角色配置")
     }
 
-    fun key(): String {
+    override fun key(): String {
         val saved = prefs.getString("secret", null) ?: throw ChatError("请先配置 API Key")
         val bytes = Base64.decode(saved, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

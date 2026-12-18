@@ -2,16 +2,6 @@ package com.k1taproject.chatwith
 
 import org.json.JSONObject
 
-data class TokenDetail(
-    val estimatedInput: Int?,
-    val inputBudget: Int?,
-    val inputTokens: Int?,
-    val outputTokens: Int?,
-    val cacheHit: Int?,
-    val cacheMiss: Int?,
-    val offPeakYuan: Double?
-)
-
 internal fun JSONObject?.count(field: String): Int? =
     (this?.opt(field) as? Number)?.toString()?.toIntOrNull()?.takeIf { it >= 0 }
 
