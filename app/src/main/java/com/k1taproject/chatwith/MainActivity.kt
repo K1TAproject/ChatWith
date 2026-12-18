@@ -368,6 +368,7 @@ private fun UsagePanel(chat: ChatSession) {
 @Composable
 private fun Setup(vm: ChatViewModel, chat: ChatSession) {
     val creating = chat !in vm.chats
+    var library by remember { mutableStateOf(false) }
     var profile by remember { mutableStateOf(chat.profile) }
     var key by remember { mutableStateOf("") }
     var remove by remember { mutableStateOf(false) }
@@ -385,6 +386,19 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
             return
         }
         vm.save(profile.copy(name = profile.name.trim(), budget = value), key, remove, copy, enter)
+    }
+    if (library) {
+        BackHandler { library = false }
+        MemoryPage(chat.memories, chat.profile.name, { library = false }) { runtime ->
+            val resolver = LocalContext.current.contentResolver
+            val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) runtime.install(zip = { resolver.openInputStream(uri)!! })
+            }
+            OutlinedButton(onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) }) {
+                Text("导入 ZIP")
+            }
+        }
+        return
     }
     Header(if (creating) "新建角色" else "角色设置", { if (!vm.saving) vm.edit(null) }) {
         TextButton(onClick = { save(false) }, enabled = !vm.saving && !loadingAvatar) { Text("保存") }
@@ -409,6 +423,9 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
                 OutlinedTextField(profile.memory, { profile = profile.copy(memory = it) },
                     Modifier.fillMaxWidth(), placeholder = { Text("比如，我周六要去取胶卷") },
                     minLines = 4, maxLines = 9)
+            }
+            if (!creating) OutlinedButton(onClick = { library = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("记忆库 · 整理历史与语义检索")
             }
         }
         Panel("API 连接") {
@@ -496,7 +513,7 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("清空与${chat.profile.name}的聊天记录？") },
-        text = { Text("本会话的回复统计也会清空。角色设定、手写记忆和密钥会保留。此操作无法撤销。") },
+        text = { Text("聊天和统计将被清空，记忆库、手写记忆和配置会保留。记忆可能包含对话内容，需另行删除。此操作无法撤销。") },
         confirmButton = { TextButton(onClick = { chat.clear(); confirm = false }) { Text("清空") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
 }

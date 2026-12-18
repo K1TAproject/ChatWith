@@ -38,6 +38,20 @@ data class MessageRow(
 
 @Dao
 abstract class ChatDao : History {
+    @Query("SELECT * FROM Memory WHERE chatId = :chatId ORDER BY number")
+    abstract suspend fun memoryRows(chatId: Int): List<StoredMemory>
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    abstract suspend fun replaceMemories(rows: List<StoredMemory>)
+
+    override suspend fun readMemories(chat: Int) = memoryRows(chat).map {
+        MemoryRow(it.number, it.data, it.vector)
+    }
+    override suspend fun writeMemories(chat: Int, rows: List<MemoryRow>) =
+        replaceMemories(rows.map { StoredMemory(chat, it.number, it.data, it.vector) })
+
+    @Query("DELETE FROM Memory WHERE chatId = :chat")
+    abstract override suspend fun eraseMemories(chat: Int)
     @Query("SELECT * FROM Message WHERE chatId = :chatId ORDER BY id")
     abstract fun observe(chatId: Int = 1): Flow<List<MessageRow>>
 
@@ -98,7 +112,18 @@ val addUsage = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [MessageRow::class], version = 3)
+@Entity(tableName = "Memory", primaryKeys = ["chatId", "number"])
+data class StoredMemory(val chatId: Int, val number: Long, val data: String, val vector: ByteArray?)
+
+val addMemories = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS Memory (
+            chatId INTEGER NOT NULL, number INTEGER NOT NULL, data TEXT NOT NULL, vector BLOB,
+            PRIMARY KEY(chatId, number))""")
+    }
+}
+
+@Database(entities = [MessageRow::class, StoredMemory::class], version = 4)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chat(): ChatDao
 }
@@ -117,9 +142,10 @@ class ChatApp : Application() {
     }
 
     val dao by lazy {
-        Room.databaseBuilder(this, ChatDatabase::class.java, "chat.db").addMigrations(addChatId, addUsage).build().chat()
+        Room.databaseBuilder(this, ChatDatabase::class.java, "chat.db").addMigrations(addChatId, addUsage, addMemories).build().chat()
     }
     private val api by lazy { ChatApi() }
+    private val vectors by lazy { LocalVectors(filesDir.resolve("vectors")) }
     private val stores = mutableMapOf<Int, ChatStore>()
     private val chats by lazy { getSharedPreferences("chats", MODE_PRIVATE) }
     // Older installs have only a contiguous count. Never reuse a deleted ID (including pending work).
@@ -131,7 +157,7 @@ class ChatApp : Application() {
         set(value) { chats.edit { putInt("last", value) } }
 
     @Synchronized
-    fun store(id: Int) = stores.getOrPut(id) { ChatStore(dao, Settings(this, id), api) }
+    fun store(id: Int) = stores.getOrPut(id) { ChatStore(dao, Settings(this, id), api, vectors) }
 
     fun register(id: Int) {
         check(id == nextId)
@@ -177,4 +203,5 @@ class ChatApp : Application() {
     }
 }
 
-class ChatStore(val dao: ChatDao, val settings: Settings, api: ChatApi) : ChatEngine(dao, settings, api)
+class ChatStore(val dao: ChatDao, val settings: Settings, api: ChatApi, vectors: LocalVectors? = null) :
+    ChatEngine(dao, settings, api, vectors = vectors)

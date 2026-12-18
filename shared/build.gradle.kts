@@ -24,7 +24,12 @@ kotlin {
                 implementation("com.google.code.gson:gson:2.13.2")
             }
         }
-        jvmMain.dependencies { api("org.json:json:20240303") }
+        androidMain.dependencies { implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0@aar") }
+        jvmMain.dependencies {
+            api("org.json:json:20240303")
+            // Later ORT DLLs require newer MSVC libraries than the packaged Windows JDK includes.
+            implementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+        }
         jvmTest.dependencies {
             implementation("junit:junit:4.13.2")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")

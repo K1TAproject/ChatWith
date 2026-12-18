@@ -48,6 +48,7 @@ fun main() {
         application(exitProcessOnExit = false) {
             val scope = rememberCoroutineScope()
             val state = remember { DesktopState(db, scope) }
+            DisposableEffect(state) { onDispose { state.close() } }
             val windowState = rememberWindowState(width = 1120.dp, height = 740.dp)
             Window(onCloseRequest = ::exitApplication, state = windowState, title = "ChatWith", icon = logo,
                 undecorated = true, resizable = true) {

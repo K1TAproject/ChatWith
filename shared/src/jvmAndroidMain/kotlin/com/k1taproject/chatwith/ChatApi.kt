@@ -51,10 +51,12 @@ internal fun parseMessages(content: String, mode: (String) -> Unit = {}): List<S
         (obj?.opt(field) as? String)?.let { return lines(it) }
     }
     // Recover complete strings from a truncated array without displaying its JSON wrapper.
-    if (text.contains("\"messages\"") && text.contains('[')) {
+    val start = Regex(""""messages"\s*:\s*\[""").find(text)
+    if (start != null) {
         mode("截断 JSON 恢复")
         val strings = Regex(""""(?:\\.|[^"\\])*"""")
-        return strings.findAll(text.substringAfter('[')).mapNotNull { match ->
+        val partial = text.substring(start.range.last + 1).substringBefore("\"memories\"")
+        return strings.findAll(partial).mapNotNull { match ->
             runCatching { JSONArray("[${match.value}]").getString(0).trim() }.getOrNull()
         }.filter { it.isNotEmpty() }.toList()
     }
@@ -69,18 +71,23 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
     .build()
 ) {
     internal suspend fun reply(profile: Profile, key: String, history: List<Message>, context: ChatContext, capture: Capture? = null): ModelReply {
+        return request(profile, key, context.request(history), context.estimate(history), capture, false)
+    }
+
+    internal suspend fun request(profile: Profile, key: String, payload: JSONObject, estimate: Int,
+        capture: Capture? = null, archive: Boolean = true): ModelReply {
         val url = profile.chatUrl() ?: throw ChatError("请检查 HTTPS 地址")
         if (key.isBlank() || key.any { it.code !in 33..126 }) throw ChatError("请检查 API Key")
-        val body = context.request(history).toString().toRequestBody("application/json".toMediaType())
+        val body = payload.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(url).header("Authorization", "Bearer $key").post(body).build()
         val call = client.newCall(request)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
-            continuation.resumeWith(runCatching { execute(call, profile, context.estimate(history), key, capture) })
+            continuation.resumeWith(runCatching { execute(call, profile, estimate, key, capture, archive) })
         }
     }
 
-    private fun execute(call: Call, profile: Profile, estimate: Int, key: String, capture: Capture?): ModelReply {
+    private fun execute(call: Call, profile: Profile, estimate: Int, key: String, capture: Capture?, archive: Boolean): ModelReply {
         val start = System.nanoTime()
         try {
             call.execute().use { response ->
@@ -100,9 +107,9 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 val usage = json.optJSONObject("usage")
                 val tokens = usage.count("total_tokens")
                 val detail = tokenDetail(usage, profile, estimate)
-                val messages = parseMessages(text) { capture?.parsed(it) }.map { it.redact(key) }
-                if (messages.isEmpty()) throw ChatError("未能解析出聊天消息，请重试")
-                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail)
+                val messages = if (archive) emptyList() else parseMessages(text) { capture?.parsed(it) }.map { it.redact(key) }
+                if (!archive && messages.isEmpty()) throw ChatError("未能解析出聊天消息，请重试")
+                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail, text)
             }
         } catch (e: IOException) {
             throw ChatError(when (e) {

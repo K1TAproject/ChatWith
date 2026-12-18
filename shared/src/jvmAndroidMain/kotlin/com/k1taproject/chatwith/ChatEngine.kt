@@ -10,13 +10,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-open class ChatEngine(private val dao: History, private val settings: RoleSettings, private val api: ChatApi, val traces: TraceBook? = null) {
+open class ChatEngine(private val dao: History, private val settings: RoleSettings, private val api: ChatApi,
+    val traces: TraceBook? = null, vectors: LocalVectors? = null) {
     val id = settings.id
     private val lock = Mutex()
     private val replies = Mutex()
     private var deleted = false
     private var activeReply: Job? = null
     val timing = ReplyTiming()
+    val memories = MemoryBook(dao, settings, api, vectors, lock)
 
     suspend fun exportRole(): ByteArray = withContext(Dispatchers.IO) {
         val (copy, secret) = lock.withLock {
@@ -34,24 +36,32 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         Transfer.encode(copy, secret)
     }
 
-    private suspend fun assemble(profile: Profile, pending: List<Message>, extra: String? = null): Prepared {
+    private suspend fun assemble(profile: Profile, pending: List<Message>, key: String,
+        extra: String? = null, mode: RecallMode = RecallMode.HYBRID): Prepared {
         val before = pending.firstOrNull()?.id ?: Long.MAX_VALUE
         val count = dao.countBefore(before, id)
         val lines = pending.map { it.text } + listOfNotNull(extra)
-        val context = ChatContext(profile, lines.takeIf { it.isNotEmpty() }?.joinToString("\n"))
+        val input = lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+        val clock = java.time.LocalDateTime.now()
+        val base = ChatContext(profile, input, clock)
+        val recent = if (count > 0 && input.orEmpty().length < 9)
+            dao.recent(before, id).take(3).asReversed().joinToString(" ") { it.text } else ""
+        val recall = memories.recall(input.orEmpty(), recent, mode, base.spare, key)
+        val context = ChatContext(profile, input, clock, recall.block, recall.view)
         val history = context.selectHistory(before, count) { dao.recent(it, id) }
-        return Prepared(context, history, count)
+        return Prepared(context, history, count, recall)
     }
 
-    private data class Prepared(val context: ChatContext, val history: List<Message>, val count: Int) {
+    private data class Prepared(val context: ChatContext, val history: List<Message>, val count: Int, val recall: Recall) {
         fun view(key: String) = context.view(history, count, key)
     }
 
-    suspend fun preview(text: String): RequestView = withContext(Dispatchers.IO) {
+    suspend fun preview(text: String, mode: RecallMode = RecallMode.HYBRID): RequestView = withContext(Dispatchers.IO) {
+        memories.load()
         lock.withLock {
             check(!deleted)
             val key = if (settings.hasKey) settings.key() else ""
-            assemble(settings.profile(), dao.unanswered(id), text).view(key)
+            assemble(settings.profile(), dao.unanswered(id), key, text, mode).view(key)
         }
     }
 
@@ -100,11 +110,14 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         if (merge) timing.awaitRequest()
         val capture = traces?.start()
         try {
-            val ready = assemble(profile, pending)
+            memories.load()
+            val ready = assemble(profile, pending, key)
             currentCoroutineContext().ensureActive()
             if (version != settings.version) throw ChatError("配置已更改，请重试")
             capture?.sent(ready.view(key))
             val answer = api.reply(profile, key, ready.history, ready.context, capture)
+            val ops = operations(answer.memoryResponse, key)
+            if (ops.isNotEmpty()) capture?.memories(listOf("模型返回 ${ops.size} 项 · 按气泡送达确认"))
             val delays = answer.messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
             capture?.enqueue(answer, answer.messages.mapIndexed { i, text -> Bubble(text.redact(key), delays[i]) })
             for ((index, text) in answer.messages.withIndex()) {
@@ -121,6 +134,19 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
                         latencyMs = answer.latencyMs.takeIf { first })
                     lastId = dao.insert(listOf(message)).single()
                     capture?.step(index, "已送达")
+                    val due = ops.filter { it.bubble == index + 1 || (first && it.bubble == 0) }
+                    if (due.isNotEmpty() || ready.recall.picked.isNotEmpty()) {
+                        try {
+                            val user = memories.prepare(due.filter { it.bubble == 0 }, ready.recall.picked, pending, false)
+                            memories.commit(user.rows)
+                            capture?.memories(user.events)
+                            val agent = memories.prepare(due.filter { it.bubble > 0 }, ready.recall.picked,
+                                listOf(message.copy(id = lastId!!)), false, text)
+                            memories.commit(agent.rows)
+                            capture?.memories(agent.events)
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { capture?.memories(listOf("记忆写入失败，已保留聊天")) }
+                    }
                 }
             }
             capture?.end("已完成")
@@ -140,6 +166,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
     suspend fun delete() = withContext(Dispatchers.IO) {
         lock.withLock {
             activeReply?.cancel()
+            memories.reset(true)
             dao.clear(id)
             settings.clear()
             traces?.clear()
@@ -149,6 +176,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
 
     suspend fun clear() = lock.withLock {
         activeReply?.cancel()
+        memories.reset(false)
         dao.clear(id)
         traces?.clear()
     }

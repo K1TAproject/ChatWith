@@ -9,19 +9,26 @@ import org.junit.Assume
 import org.junit.Test
 import java.io.File
 
-// Only for the dedicated, synthetic v0.1.2 upgrade fixture, never normal installations.
+// Only for dedicated synthetic upgrade fixtures, never normal installations.
 class ExchangeTest {
     @Test fun upgradeAndExchange() = runBlocking {
         val mode = InstrumentationRegistry.getArguments().getString("cw13Fixture")
         Assume.assumeTrue(mode == "send" || mode == "receive")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as ChatApp
         val source = app.store(2)
-        assertEquals("Echo", source.settings.profile().name)
-        assertTrue(source.settings.key() == "cw-local-fixture")
+        val migrated = InstrumentationRegistry.getArguments().getString("cw20") == "true"
+        if (migrated) {
+            assertEquals("林舟", source.settings.profile().name)
+            assertEquals("周六取照片", source.settings.profile().memory)
+            assertFalse(source.settings.hasKey)
+        } else {
+            assertEquals("Echo", source.settings.profile().name)
+            assertTrue(source.settings.key() == "cw-local-fixture")
+            assertNotNull(source.settings.profile().avatar)
+            assertEquals("周末去取胶卷 📷", source.settings.profile().memory)
+            assertEquals("安静但健谈", source.settings.profile().persona)
+        }
         assertEquals(8200, source.settings.profile().budget)
-        assertNotNull(source.settings.profile().avatar)
-        assertEquals("周末去取胶卷 📷", source.settings.profile().memory)
-        assertEquals("安静但健谈", source.settings.profile().persona)
         val original = source.exportRole()
         val messages = app.dao.observe(2).first()
         assertEquals(6, messages.size)
@@ -39,7 +46,7 @@ class ExchangeTest {
                 Transfer.read(input) { BitmapFactory.decodeByteArray(it, 0, it.size)?.width == 192 }
             }
             val ids = app.chatIds
-            assertTrue(runCatching { app.importCopy(data, "Echo") }.isFailure)
+            assertTrue(runCatching { app.importCopy(data, source.settings.profile().name) }.isFailure)
             assertEquals(ids, app.chatIds)
             val id = app.importCopy(data, data.uniqueName(ids.map { app.store(it).settings.profile().name }))
             val result = app.store(id)

@@ -17,6 +17,7 @@ private fun ResultSet.row() = Message(
 )
 
 internal class WindowsDb(directory: Path) : History, AutoCloseable {
+    val vectors by lazy { LocalVectors(directory.resolve("vectors").toFile()) }
     private val db = DriverManager.getConnection("jdbc:sqlite:" + Files.createDirectories(directory).resolve("chat.db"))
     val revision = MutableStateFlow(0L)
     init {
@@ -32,6 +33,9 @@ internal class WindowsDb(directory: Path) : History, AutoCloseable {
                 role TEXT, body TEXT, sent INTEGER, total INTEGER, elapsed INTEGER, details INTEGER,
                 estimate INTEGER, budget INTEGER, input INTEGER, output INTEGER, hits INTEGER, misses INTEGER, cost REAL)""")
             it.execute("CREATE INDEX IF NOT EXISTS chat_idx ON messages(chat,id)")
+            it.execute("""CREATE TABLE IF NOT EXISTS memories(
+                chat INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+                number INTEGER NOT NULL, data TEXT NOT NULL, vector BLOB, PRIMARY KEY(chat,number))""")
             it.execute("CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, active INTEGER, dark INTEGER)")
             it.execute("INSERT OR IGNORE INTO state VALUES(1,0,NULL)")
         }
@@ -49,12 +53,12 @@ internal class WindowsDb(directory: Path) : History, AutoCloseable {
             s.executeQuery().use { r -> buildList { while (r.next()) add(read(r)) } }
         }
 
-    @Synchronized private fun <T> transaction(action: () -> T): T {
+    @Synchronized private fun <T> transaction(notify: Boolean = true, action: () -> T): T {
         db.autoCommit = false
         return try {
             val result = action()
             db.commit()
-            revision.value++
+            if (notify) revision.value++
             result
         } catch (failure: Throwable) {
             db.rollback()
@@ -132,6 +136,13 @@ internal class WindowsDb(directory: Path) : History, AutoCloseable {
     }
 
     fun all(chat: Int) = query("SELECT * FROM messages WHERE chat=? ORDER BY id", chat) { it.row() }
+    override suspend fun readMemories(chat: Int) = query("SELECT * FROM memories WHERE chat=? ORDER BY number", chat) {
+        MemoryRow(it.getLong("number"), it.getString("data"), it.getBytes("vector"))
+    }
+    override suspend fun writeMemories(chat: Int, rows: List<MemoryRow>) = transaction(notify = false) {
+        for (row in rows) exec("INSERT OR REPLACE INTO memories VALUES(?,?,?,?)", chat, row.number, row.data, row.vector)
+    }
+    override suspend fun eraseMemories(chat: Int) { exec("DELETE FROM memories WHERE chat=?", chat) }
     fun previews() = query("SELECT * FROM messages WHERE id IN (SELECT MAX(id) FROM messages GROUP BY chat)") {
         it.row()
     }.associateBy { it.chatId }

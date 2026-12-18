@@ -9,7 +9,7 @@ data class RequestView(
     val model: String, val system: String, val persona: String, val memory: String,
     val input: String, val clock: String, val body: String, val parts: List<String>,
     val selected: Int, val available: Int, val selection: String, val estimate: Int,
-    val budget: Int, val segments: Map<String, Int>
+    val budget: Int, val segments: Map<String, Int>, val recall: RecallView? = null
 )
 
 data class Bubble(val text: String, val delay: Long, val status: String = "排队")
@@ -17,7 +17,7 @@ data class Trace(
     val number: Long, val state: String = "组装中", val request: RequestView? = null,
     val raw: String? = null, val parse: String? = null, val bubbles: List<Bubble> = emptyList(),
     val elapsed: Long? = null, val tokens: Int? = null, val detail: TokenDetail? = null,
-    val events: List<String> = emptyList()
+    val events: List<String> = emptyList(), val memoryEvents: List<String> = emptyList()
 )
 
 // One book per desktop role. Clearing a book also detaches any in-flight updates.
@@ -42,6 +42,7 @@ internal class Capture(private val change: ((Trace) -> Trace) -> Unit) {
     fun sent(request: RequestView) = change { it.copy(request = request, state = "请求中") }
     fun received(body: String, ms: Long) = change { it.copy(raw = body, elapsed = ms) }
     fun parsed(mode: String) = change { it.copy(parse = mode) }
+    fun memories(lines: List<String>) = change { it.copy(memoryEvents = it.memoryEvents + lines) }
     fun enqueue(answer: ModelReply, bubbles: List<Bubble>) = change {
         it.copy(elapsed = answer.latencyMs, tokens = answer.tokens, detail = answer.detail,
             bubbles = bubbles, state = "待发送")

@@ -10,7 +10,7 @@ import java.io.InputStream
 import java.util.Base64
 
 const val MAX_TRANSFER_BYTES = 16 * 1024 * 1024
-const val PRIVACY_WARNING = "文件含可直接阅读的私人对话、角色资料和记忆。请只保存到可信位置，妥善保管。"
+const val PRIVACY_WARNING = "文件含可直接阅读的私人对话、角色资料和手写记忆。此试用版不导出新记忆库。请只保存到可信位置。"
 
 data class RoleCopy(val profile: Profile, val messages: List<Message>) {
     fun uniqueName(names: Collection<String>): String {

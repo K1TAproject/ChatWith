@@ -21,7 +21,7 @@ internal class DeskChat(val settings: WindowsDb.Connection, val engine: ChatEngi
 internal class DesktopState(val db: WindowsDb, val scope: CoroutineScope, private val api: ChatApi = ChatApi()) {
     private fun chat(id: Int): DeskChat {
         val role = db.Connection(id)
-        return DeskChat(role, ChatEngine(db, role, api, TraceBook()), scope)
+        return DeskChat(role, ChatEngine(db, role, api, TraceBook(), db.vectors), scope)
     }
     val chats = mutableStateListOf<DeskChat>().apply { db.ids().forEach { add(chat(it)) } }
     var active by mutableStateOf(chats.firstOrNull { it.id == db.active } ?: chats.first())
@@ -36,6 +36,11 @@ internal class DesktopState(val db: WindowsDb, val scope: CoroutineScope, privat
     fun open(c: DeskChat) {
         db.active = c.id
         active = c
+    }
+
+    fun close() {
+        chats.forEach { it.engine.memories.stop() }
+        db.vectors.close()
     }
 
     fun edit(create: Boolean) {

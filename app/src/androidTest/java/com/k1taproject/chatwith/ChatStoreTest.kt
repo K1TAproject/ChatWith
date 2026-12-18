@@ -53,9 +53,47 @@ class ChatStoreTest {
     private val store = ChatStore(db.chat(), settings, ChatApi(client))
 
     @After fun cleanUp() {
+        store.memories.stop()
         prefs.edit().clear().commit()
         context.getSharedPreferences("profile_2", Context.MODE_PRIVATE).edit().clear().commit()
         db.close()
+    }
+
+    @Test fun localSemanticRecall() = runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("cwModel") == "true")
+        val file = context.cacheDir.resolve("cw020.zip")
+        val vectors = LocalVectors(context.cacheDir.resolve("cw-vector-test"))
+        val engine = ChatStore(db.chat(), settings, ChatApi(client), vectors)
+        try {
+            val result = checkSemanticTrial(engine, vectors, file)
+            android.util.Log.i("CWTrial", result)
+            assertTrue(requests.isEmpty())
+        } finally {
+            engine.memories.stop()
+            vectors.remove()
+            vectors.close()
+        }
+    }
+
+    @Test fun automaticAndHistoricalMemoriesStayWithRole() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        store.appendUser("我周六去取底片")
+        content = """{"messages":["好"],"memories":[{"text":"周六取底片","kind":"计划","bubble":0}]}"""
+        store.reply()
+        val book = store.memories
+        val id = db.chat().recent().last().id
+        assertEquals(listOf(id), book.items.value.single().sources)
+        assertTrue(db.chat().readMemories(2).isEmpty())
+        assertTrue(store.preview("周六").recall!!.selected.isNotEmpty())
+        content = """{"memories":[{"text":"冲洗底片","source":$id,"kind":"经历"}]}"""
+        book.archive.start(book.archive.plan(id, id))
+        withTimeout(5000) { book.archive.state.first { !it.busy } }
+        assertEquals(1, book.ledger.value.receipts.size)
+        assertEquals(2, requests.size)
+        assertEquals(2, book.items.value.size)
+        assertEquals(1L, db.chat().usage(1).first().calls)
+        store.delete()
+        assertTrue(db.chat().readMemories(1).isEmpty())
     }
 
     @Test fun secretRoundTripAndHostChange() {

@@ -119,6 +119,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 }
 
 class ChatSession(private val app: Application, private val store: ChatStore, private val scope: CoroutineScope) : ConversationSession(store, scope) {
+    val memories get() = store.memories
     val id = store.id
     val messages = store.dao.observe(id)
     val usage = store.dao.usage(id)

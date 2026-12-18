@@ -27,15 +27,18 @@ internal fun Profile.deepSeekModel(): String? {
     }
 }
 
-class ChatContext(private val profile: Profile, private val input: String?, private val now: LocalDateTime = LocalDateTime.now()) {
+class ChatContext(private val profile: Profile, private val input: String?, private val now: LocalDateTime = LocalDateTime.now(),
+    private val memoryBlock: String = "", private val recall: RecallView? = null) {
     private val system = buildString {
         appendLine("你正在和用户一对一聊天。只输出本次要发的消息。")
         appendLine("用户可能连发几条消息，请结合起来回应。只输出 JSON 对象，例如 {\"messages\":[\"啊？\",\"后来呢\"]}。")
         appendLine("messages 中每个字符串是一条独立的聊天消息。按内容决定条数，一条即可时只发一条。单条内部换行用 \\n 转义。不要输出代码围栏或解释。")
         appendLine("你是 ${profile.name}。角色设定：${profile.persona}")
         if (profile.memory.isNotBlank()) appendLine("用户提供的记忆，仅在相关时使用：${profile.memory}")
+        appendLine(MEMORY_RULE)
+        appendLine("在 messages 同级可附 memories 数组。仅依据本轮用户原话时 bubble 为 0；来自你回复的经历必须填对应气泡序号（从 1 起），未说过的事不记录。")
     }
-    private val current = "【应用信息】用户当地时间：${now.withNano(0)}\n" +
+    private val current = memoryBlock + "【应用信息】用户当地时间：${now.withNano(0)}\n" +
         if (input == null) "【应用触发】请结合当前时间和已有聊天，自然地主动发一条短消息。不要虚构共同经历。"
         else "【用户消息】\n$input"
     private val model = profile.model
@@ -47,6 +50,7 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
         if (required > limit) throw ChatError(
             "角色设定、手写记忆和本轮输入合计约 $required Token，超过可用输入预算 $limit。请精简设定或调整预算后重试，消息已保留。")
     }
+    internal val spare get() = limit - required
 
     private var clipped = false
     private var aligned = false
@@ -68,10 +72,11 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
             "手写记忆" to (messageTokens(profile.memory) - 4),
             "近期历史" to history.sumOf { messageTokens(it.text) },
             "合并输入" to (messageTokens(input.orEmpty()) - 4),
-            "时间与协议" to (messageTokens(current) - messageTokens(input.orEmpty()) + 7))
+            "检索记忆" to (recall?.tokens ?: 0),
+            "时间与协议" to (messageTokens(current) - messageTokens(input.orEmpty()) + 7 - (recall?.tokens ?: 0)))
         return RequestView(clean(model), clean(system), clean(profile.persona), clean(profile.memory),
             clean(input.orEmpty()), now.withNano(0).toString(), clean(json.toString(2)), parts,
-            history.size, available, reason, estimate(history), profile.budget, segments)
+            history.size, available, reason, estimate(history), profile.budget, segments, recall)
     }
 
     // Read newest first. If a turn straddles a page, keep reading until its start is known.

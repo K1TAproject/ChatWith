@@ -4,7 +4,9 @@ plugins {
     application
 }
 
-version = "0.1.3"
+version = "0.2.0"
+sourceSets.main { kotlin.srcDir("../shared/src/memoryUi/kotlin") }
+sourceSets.test { kotlin.srcDir("../shared/src/memoryTest/kotlin") }
 application { mainClass.set("com.k1taproject.chatwith.MainKt") }
 java {
     sourceCompatibility = JavaVersion.VERSION_17

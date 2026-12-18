@@ -23,10 +23,12 @@ class DesktopTest {
     private val requests = mutableListOf<JSONObject>()
     private var content = """{"messages":["嗯","明天再聊","晚安"]}"""
     private var status = 200
+    private var intercept: (okhttp3.Request) -> Unit = {}
     private val api = ChatApi(OkHttpClient.Builder().addInterceptor { chain ->
         val buffer = Buffer()
         chain.request().body!!.writeTo(buffer)
         requests.add(JSONObject(buffer.readUtf8()))
+        intercept(chain.request())
         val usage = JSONObject("""{"total_tokens":120,"prompt_tokens":100,"completion_tokens":20,
             "prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}""")
         val payload = JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
@@ -34,6 +36,168 @@ class DesktopTest {
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("mock")
             .body(payload.toString().toResponseBody()).build()
     }.build())
+
+    @Test fun localSemanticRecall() = runBlocking {
+        val zip = System.getenv("CW_MODEL")
+        Assume.assumeTrue(zip != null)
+        WindowsDb(folder.root.toPath()).use { db ->
+            val engine = ChatEngine(db, db.Connection(1), api, TraceBook(), db.vectors)
+            try {
+                println(checkSemanticTrial(engine, db.vectors, File(checkNotNull(zip))))
+                assertTrue(requests.isEmpty())
+            } finally {
+                engine.memories.stop()
+                db.vectors.close()
+            }
+        }
+    }
+
+    @Test fun actualRequestRecallsArchivedEventBeyondHistoryBudget() = runBlocking {
+        val zip = System.getenv("CW_MODEL")
+        Assume.assumeTrue(zip != null)
+        WindowsDb(folder.root.toPath()).use { db ->
+            val who = db.create(role.copy(budget = 2200), secret)
+            val engine = ChatEngine(db, db.Connection(who), api, TraceBook(), db.vectors)
+            val book = engine.memories
+            try {
+                fun turn(text: String) = listOf(Message(chatId = who, role = "user", text = text),
+                    Message(chatId = who, role = "assistant", text = "嗯"))
+                val source = db.insert(turn("旧消息原文：我忘带备用电池了")).first()
+                db.insert(List(32) { turn("今天去图书馆。".repeat(22)) }.flatten())
+                val note = "上次出门拍照时，备用电池忘在另一个包里了"
+                content = """{"memories":[{"text":"$note","kind":"经历","source":$source}]}"""
+                book.archive.start(book.archive.plan(source, source))
+                withTimeout(5000) { book.archive.state.first { !it.busy } }
+                assertEquals(listOf(source), book.items.value.single().sources)
+                db.vectors.install(zip = { File(checkNotNull(zip)).inputStream() })
+                withTimeout(30000) { book.items.first { !book.needsIndex(it.single()) } }
+                val query = "又忘带给相机供电的东西了"
+                for (mode in listOf(RecallMode.OFF, RecallMode.WORDS)) {
+                    val preview = engine.preview(query, mode)
+                    assertTrue(preview.selected < preview.available)
+                    assertFalse(preview.body.contains("旧消息原文"))
+                    assertFalse(preview.body.contains(note))
+                }
+                assertTrue(engine.preview(query).body.contains(note))
+                assertEquals(1, requests.size)
+                content = """{"messages":["电池又落在包里了吗？"]}"""
+                engine.appendUser(query)
+                engine.reply()
+                assertEquals(2, requests.size)
+                assertTrue(requests.last().toString().contains(note))
+                assertFalse(requests.last().toString().contains("旧消息原文"))
+                val view = engine.traces!!.rounds.value.single().request!!
+                assertTrue(view.estimate <= view.budget)
+                assertEquals(1, view.recall!!.selected.size)
+            } finally {
+                book.stop()
+                db.vectors.close()
+            }
+        }
+    }
+
+    @Test fun memoryCorrectionsLocksDeletionAndReopen() = runBlocking {
+        val path = folder.root.toPath()
+        val id = WindowsDb(path).use { db ->
+            val who = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(who), api, TraceBook())
+            val book = engine.memories
+            book.save(Memory(text = "周六洗照片", kind = "计划", pinned = true, locked = true))
+            content = """{"messages":["好"],"memories":[{"id":1,"text":"周日洗照片","kind":"计划"}]}"""
+            engine.appendUser("改到周日了")
+            engine.reply()
+            assertEquals("周六洗照片", book.items.value.single().text)
+            assertTrue(engine.traces!!.rounds.value.last().memoryEvents.any { it.contains("锁定") })
+            book.save(book.items.value.single().copy(locked = false))
+            engine.appendUser("改成周日")
+            engine.reply()
+            val revised = book.items.value.single()
+            assertEquals("周日洗照片", revised.text)
+            assertFalse(engine.preview("洗照片").recall!!.selected.single().contains("周六"))
+            assertTrue(db.readMemories(1).isEmpty())
+            book.save(revised, delete = true)
+            assertTrue(engine.preview("周日洗照片").recall!!.selected.isEmpty())
+            val oldSource = revised.sources.first()
+            content = """{"memories":[{"text":"周日洗照片","source":$oldSource}]}"""
+            book.archive.start(book.archive.plan(oldSource, oldSource))
+            withTimeout(5000) { book.archive.state.first { !it.busy } }
+            assertTrue(book.items.value.single().deleted)
+            assertFalse(db.readMemories(who).any { it.data.contains("洗照片") })
+            book.save(Memory(text = "骑车去上课", tags = "自行车"))
+            book.stop()
+            who
+        }
+        WindowsDb(path).use { db ->
+            val engine = ChatEngine(db, db.Connection(id), api)
+            assertEquals(1, engine.preview("自行车").recall!!.selected.size)
+            assertEquals(1, engine.memories.ledger.value.receipts.size)
+            engine.delete()
+            assertTrue(db.readMemories(id).isEmpty())
+        }
+    }
+
+    @Test fun archiveIsBoundToRoleAndRejectsStaleConfig() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val a = ChatEngine(db, db.Connection(db.create(role, secret)), api)
+            val b = ChatEngine(db, db.Connection(db.create(role.copy(name = "另一个", endpoint = "https://other.invalid"), "second-fixture")), api)
+            a.appendUser("周末骑车")
+            b.appendUser("测试隔离")
+            val archive = a.memories.archive
+            val plan = archive.plan(1, 100)
+            b.memories.archive.start(plan)
+            withTimeout(4000) { b.memories.archive.state.first { !it.busy } }
+            assertTrue(requests.isEmpty())
+            val started = CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            intercept = {
+                check(it.url.host == "private.invalid" && it.header("Authorization") == "Bearer $secret")
+                started.complete(Unit)
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            content = """{"memories":[{"text":"周末骑车","source":1}]}"""
+            archive.start(plan)
+            withTimeout(4000) { started.await() }
+            db.active = b.id
+            a.save(role.copy(model = "changed"), "", false)
+            release.countDown()
+            withTimeout(4000) { archive.state.first { !it.busy } }
+            assertTrue(archive.state.value.text.contains("更改"))
+            assertTrue(a.memories.items.value.isEmpty())
+            assertTrue(db.readMemories(b.id).isEmpty())
+            assertEquals(1, requests.size)
+            assertFalse(requests.single().toString().contains("测试隔离"))
+        }
+    }
+
+    @Test fun archiveResumesCompletedBatchesAndSkipsDuplicateSources() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api)
+            val book = engine.memories
+            db.insert((1..44).map { Message(chatId = id, role = if (it % 2 == 1) "user" else "assistant", text = "消息$it") })
+            val plan = book.archive.plan(2, 44)
+            assertEquals(2, plan.calls)
+            assertEquals(44, plan.count)
+            intercept = {
+                val source = if (requests.size == 1) 1 else 41
+                content = """{"memories":[{"text":"记录$source","source":$source}]}"""
+                status = if (requests.size == 2) 429 else 200
+            }
+            book.archive.start(plan)
+            withTimeout(5000) { book.archive.state.first { !it.busy } }
+            assertEquals(1, book.ledger.value.receipts.size)
+            assertEquals(44L, book.ledger.value.end)
+            val resume = book.archive.plan(1, 44)
+            assertEquals(4, resume.count)
+            book.archive.start(resume)
+            withTimeout(5000) { book.archive.state.first { !it.busy } }
+            assertEquals(listOf("记录1", "记录41"), book.items.value.map { it.text })
+            assertEquals(240, book.ledger.value.receipts.sumOf { it.tokens ?: 0 })
+            assertTrue(runCatching { book.archive.plan(1,44) }.isFailure)
+            assertEquals(3, requests.size)
+            assertEquals(0L, usage(db.all(id)).calls)
+        }
+    }
 
     @Test fun dpapiIsolationReopenAndDeletion() = runBlocking {
         val dir = folder.root.toPath()
@@ -85,6 +249,9 @@ class DesktopTest {
             val engine = ChatEngine(db, db.Connection(id), api, book)
             engine.appendUser("第一句")
             engine.appendUser("第二句")
+            content = """{"messages":["嗯","明天再聊","晚安"],"memories":[
+                {"text":"已送达","kind":"独立经历","bubble":1},
+                {"text":"未送达","kind":"独立经历","bubble":2}]}"""
             val task = async { runCatching { engine.reply(merge = true) } }
             withTimeout(7000) { book.rounds.first { it.lastOrNull()?.bubbles?.firstOrNull()?.status == "已送达" } }
             engine.timing.edited(true)
@@ -94,6 +261,8 @@ class DesktopTest {
             engine.timing.edited(false)
             engine.appendUser("等等")
             assertTrue(task.await().isFailure)
+            assertEquals("已送达", engine.memories.items.value.single().text)
+            assertEquals(listOf(db.all(id)[2].id), engine.memories.items.value.single().sources)
             val trace = book.rounds.value.single()
             assertEquals("已取消", trace.state)
             assertEquals(listOf("已送达", "已取消", "已取消"), trace.bubbles.map { it.status })

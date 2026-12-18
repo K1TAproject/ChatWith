@@ -106,9 +106,21 @@ internal fun Editor(state: DesktopState, target: DeskChat, rows: List<Message>, 
     var menu by remember { mutableStateOf(false) }
     var source by remember { mutableStateOf<DeskChat?>(null) }
     var confirm by remember { mutableStateOf("") }
+    var library by remember { mutableStateOf(false) }
     val sources = state.chats.filter { it.configured && (creating || it != target) }
     fun dismiss() { if (!state.working) state.editor = false }
-    Dialog(onDismissRequest = ::dismiss) {
+    Dialog(onDismissRequest = { if (library) library = false else dismiss() }) {
+        if (library) {
+            Surface(shape = RoundedCornerShape(20.dp), modifier = Modifier.width(560.dp).fillMaxHeight(.92f)) {
+                MemoryPage(target.engine.memories, target.profile.name, { library = false }) { runtime ->
+                    OutlinedButton(onClick = {
+                        val file = pick("导入 BGE 模型 ZIP", owner = owner)
+                        if (file != null) runtime.install(zip = { file.inputStream() })
+                    }) { Text("导入 ZIP") }
+                }
+            }
+            return@Dialog
+        }
         Surface(shape = RoundedCornerShape(20.dp), modifier = Modifier.width(490.dp).fillMaxHeight(.9f)) {
             Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -143,6 +155,9 @@ internal fun Editor(state: DesktopState, target: DeskChat, rows: List<Message>, 
                     OutlinedTextField(p.name, { p = p.copy(name = it) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("昵称") })
                     Expand("性格与说话习惯", p.persona) { p = p.copy(persona = it) }
                     Expand("手写记忆", p.memory) { p = p.copy(memory = it) }
+                    if (!creating) OutlinedButton(onClick = { library = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("记忆库 · 整理历史与语义检索")
+                    }
                     Text("API 连接", fontWeight = FontWeight.SemiBold)
                     if (sources.isNotEmpty()) Box {
                         TextButton(onClick = { menu = true }) { Text(source?.let { "复制自 " + it.profile.name } ?: "从已有角色复制连接") }
@@ -195,7 +210,7 @@ internal fun Editor(state: DesktopState, target: DeskChat, rows: List<Message>, 
             text = { Text(when (confirm) {
                 "导出角色" -> PRIVACY_WARNING
                 "删除角色" -> "永久删除该角色的资料、凭据、聊天与统计。无法撤销。"
-                else -> "永久清空该角色的聊天与统计。保留资料和密钥，无法撤销。"
+                else -> "清空聊天与统计，记忆库和配置会保留。记忆可能包含对话内容，需另行删除。此操作无法撤销。"
             }) }, confirmButton = {
                 Button(enabled = !state.working, onClick = {
                     if (confirm == "导出角色") {

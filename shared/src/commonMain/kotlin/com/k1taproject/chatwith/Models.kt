@@ -14,7 +14,8 @@ data class Profile(
 
 class ChatError(message: String) : Exception(message)
 
-data class ModelReply(val messages: List<String>, val latencyMs: Long, val tokens: Int?, val detail: TokenDetail)
+data class ModelReply(val messages: List<String>, val latencyMs: Long, val tokens: Int?, val detail: TokenDetail,
+    val memoryResponse: String = "")
 
 data class TokenDetail(
     val estimatedInput: Int?,
@@ -44,7 +45,12 @@ data class Usage(val calls: Long, val reported: Long, val tokens: Long?, val ave
 
 internal expect fun epochMillis(): Long
 
+data class MemoryRow(val number: Long, val data: String, val vector: ByteArray?)
+
 interface History {
+    suspend fun readMemories(chat: Int): List<MemoryRow>
+    suspend fun writeMemories(chat: Int, rows: List<MemoryRow>)
+    suspend fun eraseMemories(chat: Int)
     suspend fun recent(before: Long = Long.MAX_VALUE, chatId: Int = 1): List<Message>
     suspend fun unanswered(chatId: Int = 1): List<Message>
     suspend fun lastId(chatId: Int = 1): Long?

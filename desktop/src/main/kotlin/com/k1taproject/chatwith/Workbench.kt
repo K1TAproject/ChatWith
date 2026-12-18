@@ -32,6 +32,13 @@ private fun Budget(request: RequestView) {
 }
 
 @Composable
+private fun RecallInfo(view: RecallView) {
+    Block("检索 · ${view.mode}", "耗时 ${view.elapsed} ms   ·   已索引 ${view.index}\n注入 ${view.selected.size} 条  ·  约 ${view.tokens} Token")
+    Block("实际选入", view.selected.ifEmpty { listOf("无相关记忆") }.joinToString("\n\n"))
+    if (view.excluded.isNotEmpty()) Block("未选入 · 最多展示 30 条", view.excluded.joinToString("\n\n"))
+}
+
+@Composable
 private fun RequestInfo(request: RequestView) {
     Block("模型", request.model)
     Block("合并输入", request.input)
@@ -54,6 +61,10 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
     var section by remember { mutableIntStateOf(0) }
     var trial by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<RequestView?>(null) }
+    var mode by remember { mutableStateOf(RecallMode.HYBRID) }
+    val task by chat.engine.memories.archive.state.collectAsState()
+    val ledger by chat.engine.memories.ledger.collectAsState()
+    LaunchedEffect(chat.id) { chat.engine.memories.load() }
     var failure by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val round = rounds.firstOrNull { it.number == selected } ?: rounds.lastOrNull()
@@ -61,11 +72,15 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
     Column(modifier.fillMaxHeight().background(c.surfaceVariant).padding(horizontal = 16.dp)) {
         Row(Modifier.height(66.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("开发者工作台", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { book.clear(); selected = null; preview = null; trial = ""; failure = null }) { Text("清空") }
+            TextButton(onClick = {
+                book.clear()
+                chat.engine.memories.archive.clearEvents()
+                selected = null; preview = null; trial = ""; failure = null
+            }) { Text("清空") }
             IconButton(onClick = { state.developer = false }) { Text("×", fontSize = 21.sp) }
         }
         Row(Modifier.fillMaxWidth().background(c.surface, RoundedCornerShape(12.dp)).padding(4.dp)) {
-            listOf("请求", "用量", "响应", "预览").forEachIndexed { index, label ->
+            listOf("请求", "用量", "响应", "记忆", "预览").forEachIndexed { index, label ->
                 Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
                     .background(if (section == index) c.primary else c.surface)
                     .clickable { section = index }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
@@ -73,7 +88,7 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                 }
             }
         }
-        if (section != 3) Box(Modifier.fillMaxWidth()) {
+        if (section != 4) Box(Modifier.fillMaxWidth()) {
             TextButton(onClick = { menu = true }, enabled = rounds.isNotEmpty()) {
                 Text(if (round == null) "本次运行暂无请求" else
                     (if (selected == null) "最新 · " else "") + "第 ${round.number} 轮   ${round.state}  ▾", maxLines = 2)
@@ -86,24 +101,41 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                 }
             }
         }
-        key(round?.number.takeIf { section != 3 }, section) {
+        key(round?.number.takeIf { section != 4 }, section) {
             val scroll = rememberScrollState()
             Box(Modifier.weight(1f)) {
                 Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = 8.dp, bottom = 18.dp, end = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (section == 3) {
+                    if (section == 4) {
                         Hint("离线预览 · 合并已发送但未获回复的消息。不会请求模型或写入历史。")
-                        OutlinedTextField(trial, { trial = it }, Modifier.fillMaxWidth(),
+                        OutlinedTextField(trial, { trial = it; preview = null; failure = null }, Modifier.fillMaxWidth(),
                             label = { Text("临时测试消息") }, minLines = 2, maxLines = 6)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            RecallMode.entries.forEach { option ->
+                                FilterChip(selected = mode == option, onClick = { mode = option; preview = null; failure = null },
+                                    label = { Text(option.label) })
+                            }
+                        }
                         Button(enabled = trial.isNotBlank(), onClick = {
                             scope.launch {
                                 failure = null
-                                preview = try { chat.engine.preview(trial.trim()) }
-                                catch (e: Exception) { failure = (e as? ChatError)?.message ?: "预览失败"; null }
+                                val input = trial
+                                val choice = mode
+                                val result = runCatching { chat.engine.preview(input.trim(), choice) }
+                                if (trial == input && mode == choice) {
+                                    preview = result.getOrNull()
+                                    failure = result.exceptionOrNull()?.let { (it as? ChatError)?.message ?: "预览失败" }
+                                }
                             }
                         }) { Text("生成离线预览") }
                         failure?.let { Text(it, color = c.error) }
-                        preview?.let { Budget(it); RequestInfo(it) }
+                        preview?.let { Budget(it); it.recall?.let { view -> RecallInfo(view) }; RequestInfo(it) }
+                    } else if (section == 3) {
+                        val r = round?.request?.recall
+                        if (r == null) Hint("暂无实际检索记录。可在「预览」中对比三种模式。") else RecallInfo(r)
+                        Block("本轮记忆变化", round?.memoryEvents?.joinToString("\n")?.ifBlank { "无变化" } ?: "—")
+                        Block("本角色历史整理 · 独立统计", "${task.text}\n已完成 ${ledger.receipts.size} 批 · 实报 ${ledger.receipts.sumOf { it.tokens?.toLong() ?: 0L }} Token")
+                        if (task.events.isNotEmpty()) Block("最近一批", task.events.joinToString("\n"))
                     } else if (round == null) {
                         Block("调试记录仅在本次运行保留", "发送消息后可在此查看实际请求、模型响应和气泡队列。也可以在「预览」中离线检查上下文。")
                     } else when (section) {
