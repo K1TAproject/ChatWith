@@ -69,6 +69,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         check(!deleted)
         activeReply?.cancel()
         dao.insert(listOf(Message(role = "user", text = input, chatId = id)))
+        memories.automatic.wake()
         Unit
     }
 
@@ -76,11 +77,14 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         if (probeVersion == null) replies.lock()
         else if (!replies.tryLock()) throw ChatError("正在对话，已跳过主动测试")
         try {
+            memories.automatic.chatting = true
             withContext(Dispatchers.IO) { generateAndDeliver(probeVersion, merge) }
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
             throw ChatError("用户发来了新消息，已停止旧回复")
         } finally {
+            memories.automatic.chatting = false
+            memories.automatic.wake()
             replies.unlock()
         }
     }
@@ -111,6 +115,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         val capture = traces?.start()
         try {
             memories.load()
+            val manual = memories.manualVersion
             val ready = assemble(profile, pending, key)
             currentCoroutineContext().ensureActive()
             if (version != settings.version) throw ChatError("配置已更改，请重试")
@@ -133,17 +138,15 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
                         detail = answer.detail.takeIf { first }, tokens = answer.tokens.takeIf { first },
                         latencyMs = answer.latencyMs.takeIf { first })
                     lastId = dao.insert(listOf(message)).single()
+                    memories.automatic.wake()
                     capture?.step(index, "已送达")
                     val due = ops.filter { it.bubble == index + 1 || (first && it.bubble == 0) }
                     if (due.isNotEmpty() || ready.recall.picked.isNotEmpty()) {
                         try {
-                            val user = memories.prepare(due.filter { it.bubble == 0 }, ready.recall.picked, pending, false)
-                            memories.commit(user.rows)
-                            capture?.memories(user.events)
-                            val agent = memories.prepare(due.filter { it.bubble > 0 }, ready.recall.picked,
-                                listOf(message.copy(id = lastId!!)), false, text)
-                            memories.commit(agent.rows)
-                            capture?.memories(agent.events)
+                            val changes = memories.prepare(due, ready.recall.picked, pending, false,
+                                message.copy(id = lastId!!), manual)
+                            memories.commit(changes.rows)
+                            capture?.memories(changes.events.map { it.redact(key) })
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) { capture?.memories(listOf("记忆写入失败，已保留聊天")) }
                     }
@@ -160,7 +163,19 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
     }
 
     suspend fun save(profile: Profile, newKey: String, removeKey: Boolean) = withContext(Dispatchers.IO) {
-        lock.withLock { settings.save(profile, newKey, removeKey) }
+        memories.load()
+        lock.withLock {
+            check(!deleted)
+            val old = settings.profile()
+            val version = settings.version
+            settings.save(profile, newKey, removeKey)
+            val ledger = memories.ledger.value
+            val auto = ledger.auto
+            if (auto.enabled && auto.connection == version && settings.version != version &&
+                old.model == profile.model && old.endpoint == profile.endpoint && newKey.isEmpty() && !removeKey)
+                memories.commit(emptyList(), ledger.copy(auto = auto.copy(connection = settings.version)))
+        }
+        memories.automatic.wake()
     }
 
     suspend fun delete() = withContext(Dispatchers.IO) {
@@ -174,10 +189,14 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         }
     }
 
-    suspend fun clear() = lock.withLock {
-        activeReply?.cancel()
-        memories.reset(false)
-        dao.clear(id)
-        traces?.clear()
+    suspend fun clear() {
+        memories.load()
+        lock.withLock {
+            activeReply?.cancel()
+            memories.reset(false)
+            dao.clear(id)
+            traces?.clear()
+        }
+        memories.automatic.wake()
     }
 }

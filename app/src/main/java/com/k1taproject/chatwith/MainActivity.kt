@@ -53,6 +53,12 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        val app = application as ChatApp
+        app.chatIds.forEach { app.store(it).memories.automatic.wake() }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra("chatId")) vm.open(intent.getIntExtra("chatId", 0))

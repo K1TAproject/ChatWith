@@ -57,6 +57,7 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
     val book = chat.engine.traces!!
     val rounds by book.rounds.collectAsState()
     var selected by remember { mutableStateOf<Long?>(null) }
+    var cleared by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var section by remember { mutableIntStateOf(0) }
     var trial by remember { mutableStateOf("") }
@@ -74,6 +75,7 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
             Text("开发者工作台", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             TextButton(onClick = {
                 book.clear()
+                cleared++
                 chat.engine.memories.archive.clearEvents()
                 selected = null; preview = null; trial = ""; failure = null
             }) { Text("清空") }
@@ -134,8 +136,10 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                         val r = round?.request?.recall
                         if (r == null) Hint("暂无实际检索记录。可在「预览」中对比三种模式。") else RecallInfo(r)
                         Block("本轮记忆变化", round?.memoryEvents?.joinToString("\n")?.ifBlank { "无变化" } ?: "—")
-                        Block("本角色历史整理 · 独立统计", "${task.text}\n已完成 ${ledger.receipts.size} 批 · 实报 ${ledger.receipts.sumOf { it.tokens?.toLong() ?: 0L }} Token")
+                        val manual = ledger.receipts.filterNot { it.automatic }
+                        Block("手动整理 · 独立统计", "${task.text}\n已完成 ${manual.size} 批 · 合计 ${manual.sumOf { it.tokens?.toLong() ?: 0L }} Token（含估算）")
                         if (task.events.isNotEmpty()) Block("最近一批", task.events.joinToString("\n"))
+                        key(cleared) { StagePanel(chat.engine.memories) }
                     } else if (round == null) {
                         Block("调试记录仅在本次运行保留", "发送消息后可在此查看实际请求、模型响应和气泡队列。也可以在「预览」中离线检查上下文。")
                     } else when (section) {
@@ -176,5 +180,51 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                 VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
         }
+    }
+}
+
+@Composable
+private fun StagePanel(book: MemoryBook) {
+    val logs by book.archive.traces.collectAsState()
+    val status by book.automatic.state.collectAsState()
+    val ledger by book.ledger.collectAsState()
+    var selected by remember { mutableIntStateOf(0) }
+    var preview by remember { mutableStateOf<StageTrace?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    HorizontalDivider()
+    Block("阶段整理 · 本次运行保留最近 30 批", "待自动整理 ${status.pending} 条 · ${status.label}\n自动累计 ${ledger.auto.charges.size} 次，含预留 ${ledger.auto.charges.sumOf { it.tokens.toLong() }} Token")
+    fun showPreview(auto: Boolean) {
+        loading = true
+        scope.launch {
+            val result = runCatching { if (auto) book.archive.previewAutomatic() else book.archive.preview() }
+            preview = result.getOrNull()
+            error = result.exceptionOrNull()?.let { (it as? ChatError)?.message ?: "预览失败" }
+            loading = false
+        }
+    }
+    Button(onClick = { showPreview(false) }, enabled = !loading) { Text("离线预览 · 最早未整理批次") }
+    if (ledger.auto.enabled) OutlinedButton(onClick = { showPreview(true) }, enabled = !loading) {
+        Text("离线预览 · 自动整理增量")
+    }
+    error?.let { Hint(it) }
+    if (preview != null) TextButton(onClick = { preview = null }) { Text("返回实际整理记录") }
+    else if (logs.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { selected++ }, enabled = selected < logs.lastIndex) { Text("较早") }
+            Hint("倒数 ${selected + 1} / ${logs.size}")
+            TextButton(onClick = { selected-- }, enabled = selected > 0) { Text("较新") }
+        }
+    }
+    val trace = preview ?: logs.getOrNull(logs.lastIndex - selected) ?: return
+    Block(trace.reason, trace.range + "\n预计输入 ${trace.estimate} Token\n" + trace.usage)
+    Block("只读衔接", trace.context)
+    Block("记忆候选与排除依据", trace.candidates)
+    Block("整理请求 · 已脱敏", trace.request)
+    if (preview == null) {
+        Block("模型原始响应 · 已脱敏", trace.response)
+        Block("建议操作", trace.actions)
+        Block("执行结果与差异", trace.result)
     }
 }

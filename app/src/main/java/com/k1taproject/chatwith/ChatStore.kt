@@ -131,6 +131,7 @@ abstract class ChatDatabase : RoomDatabase() {
 class ChatApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        chatIds.forEach { store(it) }
         val interrupted = chats.getInt("importing", 0)
         if (interrupted > 0 && interrupted !in chatIds) {
             CoroutineScope(Dispatchers.IO).launch {
@@ -157,7 +158,13 @@ class ChatApp : Application() {
         set(value) { chats.edit { putInt("last", value) } }
 
     @Synchronized
-    fun store(id: Int) = stores.getOrPut(id) { ChatStore(dao, Settings(this, id), api, vectors) }
+    fun store(id: Int) = stores.getOrPut(id) {
+        ChatStore(dao, Settings(this, id), api, vectors).also { store ->
+            val alarm = ArchiveAlarm(this, id)
+            store.alarm = alarm
+            store.memories.automatic.watch(alarm::schedule)
+        }
+    }
 
     fun register(id: Int) {
         check(id == nextId)
@@ -193,6 +200,7 @@ class ChatApp : Application() {
         val remaining = (chatIds - id).ifEmpty { listOf(nextId) }
         val last = if (lastChat == id) remaining.first() else lastChat
         store(id).delete()
+        store(id).alarm?.remove()
         chats.edit {
             putInt("count", maxOf(highestId, remaining.last()))
             putStringSet("ids", remaining.map { it.toString() }.toSet())
@@ -204,4 +212,6 @@ class ChatApp : Application() {
 }
 
 class ChatStore(val dao: ChatDao, val settings: Settings, api: ChatApi, vectors: LocalVectors? = null) :
-    ChatEngine(dao, settings, api, vectors = vectors)
+    ChatEngine(dao, settings, api, vectors = vectors) {
+    internal var alarm: ArchiveAlarm? = null
+}

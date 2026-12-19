@@ -8,6 +8,14 @@ import kotlinx.coroutines.sync.withLock
 
 val memoryKinds = listOf("事实", "经历", "偏好", "计划", "印象", "独立经历")
 
+data class Revision(
+    val op: String, val before: String?, val after: String, val reason: String,
+    val sources: List<Long>, val related: Map<Long, Int>, val version: Int,
+    val active: Boolean, val eventDate: String, val kind: String, val importance: Int,
+    val tags: String, val people: String, val pinned: Boolean, val locked: Boolean,
+    val at: Long = System.currentTimeMillis()
+)
+
 data class Memory(
     val id: Long = 0, val text: String = "", val kind: String = "事实",
     val tags: String = "", val people: String = "", val date: String = "",
@@ -15,27 +23,37 @@ data class Memory(
     val active: Boolean = true, val sources: List<Long> = emptyList(),
     val created: Long = System.currentTimeMillis(), val revision: Int = 0,
     val changes: List<String> = emptyList(), val mentioned: Long = 0,
-    val model: String = "", @Transient val vector: ByteArray? = null
+    val history: List<Revision> = emptyList(), val model: String = "", @Transient val vector: ByteArray? = null
 ) {
     val deleted get() = text.isEmpty()
-    internal fun revised(reason: String, previous: Memory? = null): Memory {
+    internal fun revised(reason: String, previous: Memory? = null, op: String = "MANUAL",
+        evidence: List<Long> = emptyList(), related: Map<Long, Int> = emptyMap()): Memory {
         val changed = previous != null && previous.text != text
-        val log = java.time.LocalDate.now().toString() + " · " + reason +
-            if (changed) "（原文：${previous!!.text}）" else ""
-        return copy(revision = revision + 1, changes = changes + log,
+        val entry = Revision(op, previous?.text, text, reason, evidence, related, revision + 1, active, date,
+            kind, importance, tags, people, pinned, locked)
+        return copy(revision = revision + 1, history = history + entry,
             vector = if (changed) null else vector, model = if (changed) "" else model)
     }
 }
 
 // Row zero stores completed source ranges and usage atomically with each successful batch.
 data class BatchReceipt(val first: Long, val last: Long, val tokens: Int?, val input: Int?,
-    val output: Int?, val latency: Long, val cost: Double?, val changes: Int)
-data class Ledger(val receipts: List<BatchReceipt> = emptyList(), val start: Long = 0, val end: Long = 0) {
+    val output: Int?, val latency: Long, val cost: Double?, val changes: Int,
+    val at: Long = 0, val automatic: Boolean = false, val days: List<String>? = null, val estimated: Boolean = false)
+data class AutoCharge(val day: String, val tokens: Int, val at: Long, val estimated: Boolean = true,
+    val cost: Double? = null, val status: String = "待核对")
+data class AutoPolicy(
+    val enabled: Boolean = false, val anchor: Long = -1, val connection: Long = -1,
+    val calls: Int = 3, val tokens: Int = 20_000, val charges: List<AutoCharge> = emptyList(),
+    val lastOrdinary: Long = 0, val retryAt: Long = 0, val reason: String = "", val paused: Boolean = false
+)
+data class Ledger(val receipts: List<BatchReceipt> = emptyList(), val start: Long = 0, val end: Long = 0,
+    val auto: AutoPolicy = AutoPolicy()) {
     fun contains(id: Long) = receipts.any { id in it.first..it.last }
 }
 
 class MemoryBook internal constructor(
-    private val store: History, internal val role: RoleSettings,
+    internal val store: History, internal val role: RoleSettings,
     internal val api: ChatApi, val vectors: LocalVectors?, internal val gate: Mutex
 ) {
     private val gson = Gson()
@@ -46,7 +64,9 @@ class MemoryBook internal constructor(
     val ledger = progress.asStateFlow()
     private var loaded = false
     @Volatile internal var epoch = 0L
+    @Volatile internal var manualVersion = 0L
     val archive = Archive(this)
+    val automatic = Automatic(this)
 
     init {
         if (vectors != null) scope.launch {
@@ -131,16 +151,18 @@ class MemoryBook internal constructor(
                     mentioned = old.mentioned).revised("手动修改", old)
             }
             commit(listOf(updated))
+            manualVersion++
         }
     }
 
-    suspend fun messages(): List<Message> = withContext(Dispatchers.IO) {
+    suspend fun messages(after: Long = 0): List<Message> = withContext(Dispatchers.IO) {
         val all = mutableListOf<Message>()
         var before = Long.MAX_VALUE
         while (true) {
             val page = store.recent(before, role.id)
             if (page.isEmpty()) break
-            all.addAll(page)
+            all.addAll(page.takeWhile { it.id > after })
+            if (page.last().id <= after) break
             before = page.last().id
         }
         all.asReversed()
@@ -156,7 +178,7 @@ class MemoryBook internal constructor(
             data.value = emptyList()
         } else {
             // The memories survive clearing chat. Source IDs remain meaningful only while rows exist.
-            commit(emptyList(), Ledger())
+            commit(emptyList(), Ledger(auto = progress.value.auto))
         }
     }
 

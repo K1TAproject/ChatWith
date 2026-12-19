@@ -59,6 +59,44 @@ class ChatStoreTest {
         db.close()
     }
 
+    @Test fun roomRollsBackLinkedChanges() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        val id = db.chat().insert(listOf(Message(role = "user", text = "周末聚会"))).single()
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_second BEFORE INSERT ON Memory WHEN NEW.number=2 BEGIN SELECT RAISE(ABORT, 'test'); END")
+        content = """{"memories":[{"text":"聚会","source":$id},{"text":"周末计划","kind":"计划","source":$id}]}"""
+        val book = store.memories
+        book.archive.start(book.archive.plan(id, id))!!.join()
+        assertTrue(db.chat().readMemories(1).none { it.number > 0 })
+        assertTrue(book.items.value.isEmpty())
+        assertTrue(book.ledger.value.receipts.isEmpty())
+    }
+
+    @Test fun uniqueArchiveAlarm() {
+        val id = Int.MAX_VALUE
+        val manager = androidx.work.WorkManager.getInstance(context.applicationContext)
+        val alarm = ArchiveAlarm(context.applicationContext, id)
+        val due = System.currentTimeMillis() + 600_000
+        try {
+            alarm.schedule(due)
+            alarm.schedule(due)
+            val active = manager.getWorkInfosForUniqueWork("stage-memory-$id").get(10, TimeUnit.SECONDS).filterNot { it.state.isFinished }
+            assertEquals(1, active.size)
+            assertEquals(androidx.work.NetworkType.CONNECTED, active.single().constraints.requiredNetworkType)
+        } finally {
+            alarm.remove()
+        }
+    }
+
+    @Test fun dailySchedule() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        dailyTrial(store, db.chat(), { content = it }, { requests.size })
+    }
+
+    @Test fun stageProtocol() = runBlocking {
+        store.save(profile, "fixture-key", false)
+        stageTrial(store, db.chat()) { content = it }
+    }
+
     @Test fun localSemanticRecall() = runBlocking {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("cwModel") == "true")
         val file = context.cacheDir.resolve("cw020.zip")

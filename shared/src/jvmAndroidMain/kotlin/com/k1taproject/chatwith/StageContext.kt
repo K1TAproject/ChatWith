@@ -1,0 +1,85 @@
+package com.k1taproject.chatwith
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+
+internal fun localDay(ms: Long, zone: ZoneId = ZoneId.systemDefault()) =
+    Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+
+internal data class Window(val batch: List<Message>, val background: List<Message>)
+internal data class StageRequest(val payload: JSONObject, val tokens: Int, val refs: List<Memory>, val decisions: String)
+data class StageTrace(val reason: String, val range: String, val context: String, val candidates: String,
+    val request: String, val estimate: Int, val response: String = "", val actions: String = "",
+    val result: String = "", val usage: String = "")
+
+private fun messageJson(m: Message) = JSONObject().put("source", m.id).put("role", m.role)
+    .put("date", localDay(m.time).toString()).put("text", m.text)
+
+private fun instruction(p: Profile) = """整理聊天，只返回 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清时修订原印象，保留过去的真实事件。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。
+$MEMORY_RULE
+角色：${p.name}。${p.persona}"""
+
+private fun payload(p: Profile, input: List<Message>, background: List<Message>, refs: List<Memory>): Pair<JSONObject, Int> {
+    val rules = instruction(p)
+    val content = JSONObject().put("只读衔接", JSONArray().apply { background.forEach { put(messageJson(it)) } })
+        .put("本批新增", JSONArray().apply { input.forEach { put(messageJson(it)) } })
+        .put("已有记忆", JSONArray().apply {
+            refs.forEach { n ->
+                put(JSONObject().put("id", n.id).put("version", n.revision).put("kind", n.kind).put("text", n.text)
+                    .put("date", n.date).put("people", n.people).put("active", n.active).put("locked", n.locked)
+                    .put("sources", JSONArray(n.sources.takeLast(12)))
+                    .put("同源", JSONArray(n.sources.intersect(input.map { it.id }.toSet()).toList())))
+            }
+        }).toString()
+    val messages = JSONArray().put(JSONObject().put("role", "system").put("content", rules))
+        .put(JSONObject().put("role", "user").put("content", content))
+    return JSONObject().put("model", p.model).put("messages", messages) to
+        (messageTokens(rules) + messageTokens(content) + 3)
+}
+
+internal fun baseEstimate(p: Profile, group: List<Message>) = payload(p, group, emptyList(), emptyList()).second
+
+internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): StageRequest {
+    val input = window.batch
+    val query = input.joinToString(" ") { it.text }
+    val ids = input.map { it.id }.toSet()
+    val direct = items.value.filter { n -> !n.deleted && n.active && n.sources.any(ids::contains) }
+    val recall = recall(query, "", RecallMode.HYBRID, 1500, key, stage = true)
+    val candidates = (direct + recall.picked).distinctBy { it.id }
+    val refs = mutableListOf<Memory>()
+    val reasons = mutableListOf<String>()
+    val base = baseEstimate(p, input)
+    for (n in candidates) {
+        val reason = when {
+            refs.size >= 8 -> "候选上限"
+            payload(p, input, emptyList(), refs + n).second > minOf(p.budget, base + 1500) -> "预算不足"
+            else -> {
+                refs.add(n)
+                if (n in direct) "来源直接关联" else "话题相关"
+            }
+        }
+        reasons.add("#${n.id} v${n.revision} · $reason")
+    }
+    val context = window.background.toMutableList()
+    var built = payload(p, input, context, refs)
+    while (built.second > p.budget && context.isNotEmpty()) {
+        context.removeAt(0)
+        built = payload(p, input, context, refs)
+    }
+    if (built.second > p.budget) throw ChatError("本批超出输入预算")
+    val view = recall.view!!
+    val decisions = (reasons + "检索评分 · ${view.mode}" + view.selected +
+        view.excluded.filterNot { row -> direct.any { row.startsWith("#${it.id} ") } }).joinToString("\n")
+    return StageRequest(built.first, built.second, refs, decisions)
+}
+
+internal fun StageRequest.trace(window: Window, reason: String, key: String): StageTrace {
+    val batch = window.batch
+    val dates = batch.map { localDay(it.time) }.distinct().joinToString()
+    val context = JSONObject(payload.getJSONArray("messages").getJSONObject(1).getString("content"))
+        .getJSONArray("只读衔接").toString(2).redact(key)
+    return StageTrace(reason, "#${batch.first().id} ～ #${batch.last().id} · ${batch.size} 条 · $dates",
+        context, decisions.redact(key), payload.toString(2).redact(key), tokens)
+}

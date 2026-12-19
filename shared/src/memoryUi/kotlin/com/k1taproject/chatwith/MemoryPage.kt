@@ -168,7 +168,17 @@ private fun MemoryDetail(book: MemoryBook, m: Memory, change: (Memory) -> Unit, 
             Text("来源与修订", fontWeight = FontWeight.SemiBold)
             Detail("记录于 ${day(m.created)}  ·  第 ${m.revision} 版")
             sources.forEach { Detail("#${it.id}  " + (if (it.role == "user") "我" else "角色") + "  ·  " + it.text) }
-            if (m.sources.isNotEmpty() && sources.isEmpty()) Detail("暂无可查看的来源消息")
+            if (sources.size < m.sources.size) Detail("部分来源聊天已清空，原文不可用")
+            m.history.asReversed().forEach { entry ->
+                HorizontalDivider()
+                Detail("v${entry.version} · ${entry.op} · ${entry.kind} · ${stamp(entry.at)}")
+                Text(entry.reason, fontSize = 14.sp)
+                if (entry.before != null && entry.before != entry.after) Detail("原先  ${entry.before}")
+                Detail((if (entry.active) "修订后  " else "失效  ") + entry.after)
+                if (entry.sources.isNotEmpty()) Detail("本次依据  " + entry.sources.joinToString { "#$it" })
+                val links = entry.related.filterKeys { it != m.id }
+                if (links.isNotEmpty()) Detail("关联条目  " + links.entries.joinToString { "#${it.key} v${it.value}" })
+            }
             m.changes.asReversed().forEach { Detail(it) }
             TextButton(onClick = { confirm = true }) { Text("删除记忆", color = MaterialTheme.colorScheme.error) }
         }
@@ -178,6 +188,9 @@ private fun MemoryDetail(book: MemoryBook, m: Memory, change: (Memory) -> Unit, 
         confirmButton = { TextButton(onClick = { confirm = false; delete() }) { Text("删除") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
 }
+
+private fun stamp(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
+    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
 private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate()
 
@@ -221,18 +234,28 @@ private fun ArchivePanel(book: MemoryBook) {
             Button(onClick = { preview(a!!.id, b!!.id) }, enabled = !preparing && a != null && b != null && a.id <= b.id) {
                 Text("预估本次整理")
             }
-            if (ledger.end != 0L) OutlinedButton(onClick = { preview(ledger.start, ledger.end) }, enabled = !preparing) {
-                Text("继续未完成的范围")
+            if (ledger.end != 0L) {
+                OutlinedButton(onClick = { preview(ledger.start, ledger.end) }, enabled = !preparing) {
+                    Text("继续未完成的范围")
+                }
+                TextButton(onClick = { scope.launch { book.automatic.abandonManual() } }) {
+                    Text("结束手动任务，保留已完成批次")
+                }
             }
         }
         if (state.busy || preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.text.isNotBlank()) Text(state.text)
-        if (state.busy) TextButton(onClick = archive::cancel) { Text("暂停整理") }
+        if (state.busy) TextButton(onClick = { scope.launch { archive.pause() } }) { Text("暂停整理") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         HorizontalDivider()
-        Text("历史整理用量", fontWeight = FontWeight.SemiBold)
-        val all = ledger.receipts
-        val reported = all.mapNotNull { it.tokens }
+        AutomaticPanel(book, ledger, state.busy)
+        HorizontalDivider()
+        Text("手动整理用量", fontWeight = FontWeight.SemiBold)
+        val all = ledger.receipts.filterNot { it.automatic }
+        if (all.any { it.estimated }) Detail("另有 ${all.count { it.estimated }} 批仅估算输入输出用量")
+        val reported = all.filterNot { it.estimated }.mapNotNull { it.tokens }
+        val costs = all.mapNotNull { it.cost }
+        if (costs.isNotEmpty()) Detail("空闲参考 ¥%.6f · 覆盖 ${costs.size} 批".format(costs.sum()))
         Detail("已完成 ${all.size} 批  ·  ${all.sumOf { it.changes }} 次写入\n实报 ${reported.sumOf { it.toLong() }} Token（覆盖 ${reported.size} 批）")
         all.lastOrNull()?.let { Detail("上一批  ·  输入 ${it.input ?: "—"}  /  输出 ${it.output ?: "—"}  ·  ${it.latency} ms") }
         Detail("整理使用本角色已保存的连接，另行计费。失败或取消的请求也可能产生费用。退出后可继续未完成批次。")
@@ -240,8 +263,57 @@ private fun ArchivePanel(book: MemoryBook) {
     plan?.let { p ->
         AlertDialog(onDismissRequest = { plan = null }, title = { Text("确认发送历史？") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("${p.profile.name} · ${p.profile.model}\n${p.profile.endpoint}\n\n${day(p.first.time)} 至 ${day(p.last.time)}\n${p.count} 条消息 · ${p.calls} 批请求\n基础输入约 ${p.estimate} Token\n${p.price}\n\n以上不含相关记忆和输出。所选对话与相关记忆将提交给此服务。")
+                Text("${p.profile.name} · ${p.profile.model}\n${p.profile.endpoint}\n\n${day(p.first.time)} 至 ${day(p.last.time)}\n${p.count} 条消息 · 跳过 ${p.skipped} 条 · ${p.calls} 批请求\n输入约 ${p.estimate} Token\n${p.price}\n\n已包含衔接与候选，不含输出。后续批次可能随记忆更新而变化。所选对话与相关记忆将提交给此服务。")
             } }, confirmButton = { Button(onClick = { plan = null; archive.start(p) }) { Text("开始整理") } },
             dismissButton = { TextButton(onClick = { plan = null }) { Text("取消") } })
     }
+}
+
+@Composable
+private fun AutomaticPanel(book: MemoryBook, ledger: Ledger, busy: Boolean) {
+    val scope = rememberCoroutineScope()
+    val policy = ledger.auto
+    val status by book.automatic.state.collectAsState()
+    var calls by remember(policy.calls) { mutableStateOf(policy.calls.toString()) }
+    var tokens by remember(policy.tokens) { mutableStateOf(policy.tokens.toString()) }
+    var confirm by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    val valid = (calls.toIntOrNull() ?: 0) in 1..100 && (tokens.toIntOrNull() ?: 0) in 1..1000000
+    fun save(on: Boolean) {
+        scope.launch {
+            error = runCatching {
+                book.automatic.configure(on, if (on) calls.toInt() else policy.calls, if (on) tokens.toInt() else policy.tokens)
+            }.isFailure
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("自动阶段整理", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Switch(policy.enabled, { if (it) confirm = true else save(false) })
+    }
+    Detail("使用当前角色已保存的连接，可能额外计费。首次开启不回扫旧聊天。空闲时按增量整理，22:00 起检查当天遗漏。")
+    ledger.receipts.lastOrNull { it.at > 0 }?.let { Detail("上次成功  " + stamp(it.at)) }
+    if (policy.enabled) {
+        Detail("待整理 ${status.pending} 条 · ${status.label}" + if (status.at > 0) "\n预计检查  ${stamp(status.at)}（系统可能推迟）" else "")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(calls, { calls = it.filter(Char::isDigit).take(3) }, Modifier.weight(1f),
+                label = { Text("每日请求") }, singleLine = true)
+            OutlinedTextField(tokens, { tokens = it.filter(Char::isDigit).take(7) }, Modifier.weight(1f),
+                label = { Text("每日 Token") }, singleLine = true)
+        }
+        if (!valid) Detail("每日请求 1～100 次，Token 1～1,000,000")
+        OutlinedButton(onClick = { confirm = true }, enabled = valid && !busy) { Text("确认限额与连接并继续") }
+    }
+    if (error) Detail("无法保存，请重试")
+    val charges = policy.charges
+    if (charges.isNotEmpty()) {
+        val today = charges.filter { it.day == java.time.LocalDate.now().toString() }
+        Detail("今日自动  ${today.size} / ${policy.calls} 次 · ${today.sumOf { it.tokens }} / ${policy.tokens} Token")
+        Detail("累计自动  ${charges.size} 次 · ${charges.sumOf { it.tokens.toLong() }} Token（含 ${charges.count { it.estimated }} 次估算或预留）")
+        val costs = charges.mapNotNull { it.cost }
+        if (costs.isNotEmpty()) Detail("空闲参考 ¥%.6f · 覆盖 ${costs.size} 次".format(costs.sum()))
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("确认自动整理？") },
+        text = { Text("会将新增对话、少量衔接和相关记忆发送给本角色已保存的服务。每日最多 $calls 次，预留输入和输出共约 $tokens Token。失败或取消仍可能计费，重新开启会继续处理积压。") },
+        confirmButton = { Button(onClick = { confirm = false; save(true) }, enabled = valid) { Text("确认") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
 }

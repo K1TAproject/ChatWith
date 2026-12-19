@@ -37,6 +37,218 @@ class DesktopTest {
             .body(payload.toString().toResponseBody()).build()
     }.build())
 
+    @Test fun stageProtocol() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api)
+            stageTrial(engine, db) { content = it }
+            engine.memories.stop()
+        }
+    }
+
+    @Test fun incrementalWindowsPreviewAndReadOnlyEvidence() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api, TraceBook())
+            val book = engine.memories
+            val archive = book.archive
+            val ids = db.insert((1..8).map { Message(chatId = id,
+                role = if (it % 2 == 1) "user" else "assistant", text = "中段样本$it") })
+            book.save(Memory(text = "中段样本三", sources = listOf(ids[2])))
+            book.save(Memory(text = "无关球赛"))
+            val before = db.readMemories(id)
+            val preview = archive.preview(ids[2], ids[3])
+            assertTrue(preview.context.contains("中段样本2"))
+            assertFalse(preview.request.contains("中段样本5"))
+            assertFalse(preview.request.contains("无关球赛"))
+            assertTrue(preview.request.contains("中段样本三"))
+            assertEquals(before, db.readMemories(id))
+            assertTrue(requests.isEmpty())
+            val p = archive.plan(ids[2], ids[3])
+            content = """{"memories":[{"op":"REINFORCE","id":1,"sources":[${ids[1]}]}]}"""
+            archive.start(p)!!.join()
+            assertTrue(book.ledger.value.receipts.isEmpty())
+            assertEquals(1, book.items.value.single { it.id == 1L }.revision)
+            content = """{"memories":[]}"""
+            archive.start(p)!!.join()
+            assertEquals(2, requests.size)
+            assertTrue(archive.traces.value.last().request == preview.request)
+            assertFalse(archive.traces.value.toString().contains(secret))
+            val gaps = archive.plan(1, 8)
+            assertEquals(2, gaps.calls)
+            assertEquals(6, gaps.count)
+            assertEquals(2, gaps.skipped)
+            archive.start(gaps)!!.join()
+            assertTrue(ids.all(book.ledger.value::contains))
+            assertTrue(runCatching { archive.plan(1, 8) }.isFailure)
+            println("stage calls=${requests.size}, estimate=${preview.estimate}, actual=${book.ledger.value.receipts.sumOf { it.tokens ?: 0 }}")
+            book.stop()
+        }
+    }
+
+    @Test fun dailySchedule() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val engine = ChatEngine(db, db.Connection(db.create(role, secret)), api)
+            dailyTrial(engine, db, { content = it }, { requests.size })
+            assertTrue(requests.first().has("max_tokens"))
+            assertEquals(120, engine.memories.ledger.value.auto.charges.single().tokens)
+            engine.memories.stop()
+        }
+    }
+
+    @Test fun automaticRestartFailureAndVersionGuard() = runBlocking {
+        val dir = folder.root.toPath()
+        val id = WindowsDb(dir).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api)
+            val auto = engine.memories.automatic
+            auto.configure(true, 3, 20000)
+            db.insert(listOf(Message(chatId = id, role = "user", text = "旧积压", time = 1000)))
+            status = 429
+            auto.checkDue()
+            auto.checkDue()
+            assertEquals(1, requests.size)
+            assertTrue(engine.memories.ledger.value.receipts.isEmpty())
+            assertTrue(engine.memories.ledger.value.auto.charges.single().estimated)
+            engine.memories.stop()
+            id
+        }
+        WindowsDb(dir).use { db ->
+            val engine = ChatEngine(db, db.Connection(id), api)
+            val auto = engine.memories.automatic
+            auto.checkDue()
+            assertEquals(1, requests.size)
+            engine.save(role.copy(model = "changed"), "", false)
+            assertTrue(auto.checkDue().label.contains("更改"))
+            status = 200
+            content = """{"memories":[]}"""
+            auto.configure(true, 3, 20000)
+            auto.checkDue()
+            assertEquals(2, requests.size)
+            assertEquals(2, engine.memories.ledger.value.auto.charges.size)
+            assertEquals(1, engine.memories.ledger.value.receipts.size)
+            engine.memories.stop()
+        }
+    }
+
+    @Test fun manualAndAutomaticRaceAndUserEdit() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val engine = ChatEngine(db, db.Connection(db.create(role, secret)), api)
+            val book = engine.memories
+            book.automatic.configure(true, 3, 20000)
+            book.save(Memory(text = "他喜欢出门", kind = "印象"))
+            db.insert(listOf(Message(chatId = engine.id, role = "user", text = "出门", time = 1000)))
+            val start = CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            content = """{"memories":[{"op":"UPDATE","id":1,"sources":[1],"text":"他不喜欢出门"}]}"""
+            intercept = { start.complete(Unit); release.await(4, java.util.concurrent.TimeUnit.SECONDS) }
+            val plan = book.archive.plan(1, 1)
+            val job = async { book.automatic.checkDue() }
+            withTimeout(4000) { start.await() }
+            assertNull(book.archive.start(plan))
+            withTimeout(2000) {
+                engine.appendUser("继续聊")
+                book.save(book.items.value.single().copy(text = "用户手动修正", locked = true))
+            }
+            release.countDown()
+            job.await()
+            assertTrue(book.ledger.value.receipts.isEmpty())
+            assertEquals("用户手动修正", book.items.value.single().text)
+            assertEquals(1, requests.size)
+            assertEquals(2, book.messages().size)
+            book.stop()
+        }
+    }
+
+    @Test fun compareStageBatchCostsAndFilterDuplicates() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val engine = ChatEngine(db, db.Connection(db.create(role, secret)), api)
+            val book = engine.memories
+            val rows = List(30) { i -> Message(chatId = engine.id, role = if (i % 2 == 0) "user" else "assistant",
+                text = if (i % 2 == 0) "第${i / 2 + 1}天，我喜欢和熟人出门。" else "那就约几个熟人吧。") }
+            val ids = db.insert(rows)
+            val archive = book.archive
+            assertEquals(0, requests.size)
+            val one = archive.plan(ids.first(), ids.last())
+            val parts = ids.chunked(10).map { archive.plan(it.first(), it.last()) }
+            val operations = """{"op":"CREATE","text":"喜欢和熟人出门","sources":[1],"kind":"偏好"}"""
+            content = """{"memories":[$operations,{"op":"CREATE","kind":"偏好","text":"偏爱熟人一起外出","sources":[1]}]}"""
+            archive.start(one)!!.join()
+            assertEquals(1, book.items.value.size)
+            assertEquals(1, requests.size)
+            assertEquals(one.estimate, archive.traces.value.last().estimate)
+            assertTrue(runCatching { archive.plan(ids.first(), ids.last()) }.isFailure)
+            assertEquals(1, requests.size)
+            println("COST merged=${one.calls}/${one.estimate}, split=${parts.sumOf { it.calls }}/${parts.sumOf { it.estimate }}, repeated=0")
+            book.stop()
+        }
+    }
+
+    @Test fun offlineTimeoutAndBadProtocolDoNotFinish() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val engine = ChatEngine(db, db.Connection(db.create(role, secret)), api)
+            val book = engine.memories
+            val auto = book.automatic
+            auto.configure(true, 5, 40000)
+            db.insert(listOf(Message(chatId = engine.id, role = "user", text = "晚安", time = 10)))
+            intercept = { throw java.net.UnknownHostException() }
+            auto.checkDue()
+            auto.checkDue()
+            assertEquals(1, requests.size)
+            assertTrue(book.ledger.value.auto.retryAt > 0)
+            auto.configure(true, 5, 40000)
+            intercept = { throw java.net.SocketTimeoutException() }
+            auto.checkDue()
+            assertEquals(2, requests.size)
+            auto.configure(true, 5, 40000)
+            intercept = {}
+            content = """{"memories":[{"op":"BOGUS"}]}"""
+            auto.checkDue()
+            auto.checkDue()
+            assertEquals(3, requests.size)
+            assertTrue(book.ledger.value.auto.paused)
+            assertTrue(book.ledger.value.receipts.isEmpty())
+            assertTrue(book.items.value.isEmpty())
+            assertEquals(120, book.ledger.value.auto.charges.last().tokens)
+            content = """{"messages":["晚安"],"memories":[{"op":"BOGUS"}]}"""
+            engine.reply()
+            assertEquals("晚安", db.all(engine.id).last().text)
+            book.stop()
+        }
+    }
+
+    @Test fun windowsRollbackAndClearWhileArchiving() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api)
+            val book = engine.memories
+            db.insert(listOf(Message(chatId = id, role = "user", text = "聚会")))
+            java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.root.resolve("chat.db")).use { connection ->
+                connection.createStatement().use {
+                    it.execute("CREATE TRIGGER fail_second BEFORE INSERT ON memories WHEN NEW.number=2 BEGIN SELECT RAISE(ABORT, 'test'); END")
+                }
+            }
+            content = """{"memories":[{"text":"聚会","source":1},{"text":"周末计划","kind":"计划","source":1}]}"""
+            val plan = book.archive.plan(1,1)
+            book.archive.start(plan)!!.join()
+            assertTrue(book.items.value.isEmpty())
+            assertTrue(db.readMemories(id).none { it.number > 0 })
+            assertTrue(book.ledger.value.receipts.isEmpty())
+            val start = CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            intercept = { start.complete(Unit); release.await(4, java.util.concurrent.TimeUnit.SECONDS) }
+            val task = book.archive.start(plan)!!
+            withTimeout(4000) { start.await() }
+            engine.clear()
+            release.countDown()
+            task.join()
+            assertTrue(book.items.value.isEmpty())
+            assertTrue(book.archive.traces.value.isEmpty())
+            assertTrue(book.ledger.value.receipts.isEmpty())
+            book.stop()
+        }
+    }
+
     @Test fun localSemanticRecall() = runBlocking {
         val zip = System.getenv("CW_MODEL")
         Assume.assumeTrue(zip != null)
