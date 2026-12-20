@@ -5,7 +5,9 @@ import org.json.JSONObject
 import java.time.LocalDateTime
 
 // Approximate, including per-message framing. Never use this for billing.
-internal fun messageTokens(text: String): Int {
+internal fun messageTokens(text: String): Int = 4 + ((quarters(text) + 3) / 4).toInt()
+
+private fun quarters(text: String): Long {
     var quarters = 0L
     for (c in text) quarters += when {
         c.isSurrogate() -> 4 // A supplementary code point occupies two UTF-16 units.
@@ -13,7 +15,7 @@ internal fun messageTokens(text: String): Int {
         c.code < 128 -> 2
         else -> 4
     }
-    return 4 + ((quarters + 3) / 4).toInt()
+    return quarters
 }
 
 internal fun Profile.deepSeekModel(): String? {
@@ -27,16 +29,23 @@ internal fun Profile.deepSeekModel(): String? {
     }
 }
 
+internal fun Profile.payload(messages: JSONArray): JSONObject =
+    JSONObject().put("model", model).put("messages", messages).apply {
+        if (deepSeekModel() != null)
+            put("response_format", JSONObject().put("type", "json_object"))
+    }
+
 class ChatContext(private val profile: Profile, private val input: String?, private val now: LocalDateTime = LocalDateTime.now(),
     private val memoryBlock: String = "", private val recall: RecallView? = null) {
     private val system = buildString {
-        appendLine("你正在和用户一对一聊天。只输出本次要发的消息。")
-        appendLine("用户可能连发几条消息，请结合起来回应。只输出 JSON 对象，例如 {\"messages\":[\"啊？\",\"后来呢\"]}。")
-        appendLine("messages 中每个字符串是一条独立的聊天消息。按内容决定条数，一条即可时只发一条。单条内部换行用 \\n 转义。不要输出代码围栏或解释。")
+        appendLine("""只输出一个完整 JSON 对象，必须有 messages 和 memories 两个数组。禁止解释、代码围栏和对象外的文字。""")
+        appendLine("""日常回复示例 {"messages":["啊？","后来呢"],"memories":[]}。即使只回一个字也遵守此格式。""")
+        appendLine("""即时记忆示例 {"messages":["那后来找到了吗"],"memories":[{"op":"CREATE","text":"用户出门忘带钥匙","kind":"经历","reason":"用户自述","bubble":0}]}。""")
+        appendLine("""一对一聊天，结合用户连发的消息自然回应。角色语气只作用于 messages。每条是一个非空字符串，至少一条，条数自定，内部换行用 \n 转义。""")
         appendLine("你是 ${profile.name}。角色设定：${profile.persona}")
         if (profile.memory.isNotBlank()) appendLine("用户提供的记忆，仅在相关时使用：${profile.memory}")
         appendLine(MEMORY_RULE)
-        appendLine("在 messages 同级可附 memories 数组。仅依据本轮用户原话时 bubble 为 0；来自你回复的经历必须填对应气泡序号（从 1 起），未说过的事不记录。")
+        appendLine("没有记忆操作时 memories 填 []。仅依据本轮用户原话时 bubble 为 0；来自你回复的经历必须填对应气泡序号（从 1 起），未说过的事不记录。")
     }
     private val current = memoryBlock + "【应用信息】用户当地时间：${now.withNano(0)}\n" +
         if (input == null) "【应用触发】请结合当前时间和已有聊天，自然地主动发一条短消息。不要虚构共同经历。"
@@ -70,7 +79,7 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
         }
         val segments = linkedMapOf("系统规则与角色" to messageTokens(system) - (if (profile.memory.isBlank()) 0 else messageTokens(profile.memory) - 4),
             "手写记忆" to (messageTokens(profile.memory) - 4),
-            "近期历史" to history.sumOf { messageTokens(it.text) },
+            "近期历史" to historyTokens(history),
             "合并输入" to (messageTokens(input.orEmpty()) - 4),
             "检索记忆" to (recall?.tokens ?: 0),
             "时间与协议" to (messageTokens(current) - messageTokens(input.orEmpty()) + 7 - (recall?.tokens ?: 0)))
@@ -79,10 +88,34 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
             history.size, available, reason, estimate(history), profile.budget, segments, recall)
     }
 
+    // Project only delivered bubbles. Never replay a past memory operation.
+    private fun assistantContent(texts: List<String>) =
+        """{"messages":${JSONArray(texts)},"memories":[]}"""
+
+    private fun historyParts(history: List<Message>, add: (String, String) -> Unit) {
+        val bubbles = mutableListOf<String>()
+        fun flush() {
+            if (bubbles.isNotEmpty()) add("assistant", assistantContent(bubbles))
+            bubbles.clear()
+        }
+        for (m in history) {
+            if (m.role != "assistant" || m.latencyMs != null) flush()
+            if (m.role == "assistant") bubbles.add(m.text) else add(m.role, m.text)
+        }
+        flush()
+    }
+
+    private fun historyTokens(history: List<Message>): Int {
+        var tokens = 0
+        historyParts(history) { _, text -> tokens += messageTokens(text) }
+        return tokens
+    }
+
     // Read newest first. If a turn straddles a page, keep reading until its start is known.
     suspend fun selectHistory(before: Long, available: Int? = null, page: suspend (Long) -> List<Message>): List<Message> {
         val rows = mutableListOf<Message>()
         var used = required
+        var bubbleQuarters = 0L
         var complete = 0
         var blockEnd = 0
         var cursor = before
@@ -97,7 +130,16 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
                     if (complete > 0 && block(complete) != block(rows.size)) blockEnd = complete
                     complete = rows.size
                 }
-                val size = messageTokens(row.text)
+                // Prepending a delivered bubble adds only a quoted string and a comma.
+                val size = if (row.role != "assistant") messageTokens(row.text)
+                else if (newer?.role == "assistant" && newer.latencyMs == null) {
+                    val previous = (bubbleQuarters + 3) / 4
+                    bubbleQuarters += quarters(JSONObject.quote(row.text) + ",")
+                    ((bubbleQuarters + 3) / 4 - previous).toInt()
+                } else {
+                    bubbleQuarters = quarters(assistantContent(listOf(row.text)))
+                    4 + ((bubbleQuarters + 3) / 4).toInt()
+                }
                 if (size > limit - used) {
                     // Don't sacrifice more than a fifth of the available messages for prefix stability.
                     val count = if (blockEnd >= complete - complete / 5) blockEnd else complete
@@ -112,7 +154,7 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
         }
     }
 
-    fun estimate(history: List<Message>) = required + history.sumOf { messageTokens(it.text) }
+    fun estimate(history: List<Message>) = required + historyTokens(history)
 
     fun request(history: List<Message>): JSONObject {
         val messages = JSONArray()
@@ -120,8 +162,8 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
             messages.put(JSONObject().put("role", role).put("content", content))
         }
         add("system", system)
-        history.forEach { add(it.role, it.text) }
+        historyParts(history, ::add)
         add("user", current)
-        return JSONObject().put("model", model).put("messages", messages)
+        return profile.payload(messages)
     }
 }

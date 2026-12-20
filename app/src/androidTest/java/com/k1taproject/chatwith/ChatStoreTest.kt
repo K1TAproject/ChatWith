@@ -97,6 +97,23 @@ class ChatStoreTest {
         stageTrial(store, db.chat()) { content = it }
     }
 
+    @Test fun onlineVectorInstall() = runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("cwDownload") == "true")
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "cw-download").toFile()
+        val vectors = LocalVectors(dir)
+        try {
+            vectors.install()
+            val result = withTimeout(660000) { vectors.state.first { !it.working } }
+            assertTrue(result.label, result.ready)
+            assertFalse(dir.listFiles().orEmpty().any { it.name.endsWith(".part") })
+        } finally {
+            vectors.remove()
+            vectors.close()
+            dir.delete()
+        }
+        Unit
+    }
+
     @Test fun localSemanticRecall() = runBlocking {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("cwModel") == "true")
         val file = context.cacheDir.resolve("cw020.zip")
@@ -271,7 +288,7 @@ class ChatStoreTest {
         val second = requests[1].getJSONArray("messages")
         assertTrue(second.getJSONObject(0).getString("content").contains(profile.memory))
         assertEquals("哪天见", second.getJSONObject(1).getString("content"))
-        assertEquals("周六见", second.getJSONObject(2).getString("content"))
+        assertEquals("""{"messages":["周六见"],"memories":[]}""", second.getJSONObject(2).getString("content"))
         assertEquals("在哪见", second.getJSONObject(3).getString("content").substringAfter("【用户消息】\n"))
         store.reply(settings.version)
         assertEquals(5, db.chat().recent().size)
@@ -365,7 +382,7 @@ class ChatStoreTest {
         val messages = requests.single().getJSONArray("messages")
         assertEquals(102, messages.length())
         assertEquals("1", messages.getJSONObject(1).getString("content"))
-        assertEquals("100", messages.getJSONObject(100).getString("content"))
+        assertEquals("""{"messages":["100"],"memories":[]}""", messages.getJSONObject(100).getString("content"))
         assertEquals(102, db.chat().observe().first().size)
     }
 
@@ -400,7 +417,7 @@ class ChatStoreTest {
         store.reply()
         val context = requests.last().getJSONArray("messages")
         assertEquals(4, context.length())
-        assertEquals("啊？", context.getJSONObject(2).getString("content"))
+        assertEquals("""{"messages":["啊？"],"memories":[]}""", context.getJSONObject(2).getString("content"))
         assertEquals("找到了", context.getJSONObject(3).getString("content").substringAfter("【用户消息】\n"))
         assertEquals(4, db.chat().recent().size)
     }

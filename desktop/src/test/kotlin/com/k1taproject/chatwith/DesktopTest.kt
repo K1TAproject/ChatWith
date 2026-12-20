@@ -249,6 +249,71 @@ class DesktopTest {
         }
     }
 
+    @Test fun impressionCorrectionCategoryControl() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            for (kind in listOf("偏好", "印象")) {
+                val id = db.create(role.copy(name = "对照$kind"), secret)
+                val engine = ChatEngine(db, db.Connection(id), api)
+                val book = engine.memories
+                try {
+                    book.save(Memory(text = "用户上个月拒绝了两次聚会邀请。", kind = "经历"))
+                    book.save(Memory(text = "他似乎不喜欢出门，所以拒绝了聚会邀请。", kind = "印象"))
+                    book.automatic.configure(true, 3, 20000)
+                    val source = db.insert(listOf(Message(chatId = id, role = "user",
+                        time = System.currentTimeMillis() - 3 * 86_400_000L,
+                        text = "我拒绝那两次聚会不是因为不喜欢出门。我一直喜欢跟熟人出去玩，只是不喜欢人多的场合。"))).single()
+                    content = """{"memories":[{"op":"UPDATE","id":2,"version":1,"kind":"$kind","text":"用户喜欢跟熟人出去玩，只是不喜欢人多的场合；之前拒绝两次聚会是因为人多，不是不喜欢出门。","sources":[$source],"reason":"用户澄清拒绝聚会是因为场合人多，并非不喜欢出门。","importance":4}]}"""
+                    book.automatic.checkDue()
+                    val result = book.archive.traces.value.single().result
+                    val current = book.items.value.single { it.id == 2L }
+                    assertTrue(book.items.value.first().active)
+                    assertEquals("印象", current.kind)
+                    if (kind == "印象") {
+                        assertTrue("熟人" in current.text)
+                        assertTrue(source in current.sources)
+                    }
+                    assertEquals(kind == "印象", book.ledger.value.contains(source))
+                    if (kind == "偏好") {
+                        assertTrue(result.contains("修订冲突"))
+                        val ledger = book.ledger.value
+                        assertTrue(ledger.receipts.single().partial)
+                        assertEquals(source, ledger.conflicts.single().source)
+                        assertEquals("修订冲突", ledger.auto.charges.single().status)
+                        book.automatic.checkDue()
+                        assertEquals(1, book.archive.traces.value.size)
+                        val restored = ChatEngine(db, db.Connection(id), api).memories
+                        restored.load()
+                        assertEquals(ledger, restored.ledger.value)
+                        content = """{"memories":[{"op":"UPDATE","id":2,"version":1,"text":"他可能喜欢和熟人出门","sources":[$source]},{"op":"CREATE","kind":"偏好","text":"用户喜欢跟熟人出去玩，不喜欢人多","sources":[$source]}]}"""
+                        restored.archive.start(restored.archive.plan(source, source))!!.join()
+                        assertTrue(restored.ledger.value.contains(source))
+                        assertTrue(restored.ledger.value.conflicts.isEmpty())
+                        assertEquals(listOf("经历", "印象", "偏好"), restored.items.value.map { it.kind })
+                        assertEquals(2, restored.items.value[1].revision)
+                        restored.stop()
+                    }
+                } finally { book.stop() }
+            }
+        }
+    }
+
+    @Test fun onlineVectorInstall() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("CW_DOWNLOAD") == "true")
+        val dir = folder.newFolder()
+        val vectors = LocalVectors(dir)
+        try {
+            vectors.install()
+            val result = withTimeout(660000) { vectors.state.first { !it.working } }
+            assertTrue(result.label, result.ready)
+            assertFalse(dir.listFiles().orEmpty().any { it.name.endsWith(".part") })
+        } finally {
+            vectors.remove()
+            vectors.close()
+            dir.delete()
+        }
+        Unit
+    }
+
     @Test fun localSemanticRecall() = runBlocking {
         val zip = System.getenv("CW_MODEL")
         Assume.assumeTrue(zip != null)

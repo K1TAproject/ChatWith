@@ -4,7 +4,7 @@ plugins {
     application
 }
 
-version = "0.2.1"
+version = "0.2.2"
 sourceSets.main { kotlin.srcDir("../shared/src/memoryUi/kotlin") }
 sourceSets.test { kotlin.srcDir("../shared/src/memoryTest/kotlin") }
 application { mainClass.set("com.k1taproject.chatwith.MainKt") }
@@ -21,4 +21,16 @@ dependencies {
     implementation("net.java.dev.jna:jna-platform:5.17.0")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     testImplementation("junit:junit:4.13.2")
+}
+
+// Opt-in only. Neither test nor packaging depends on this task.
+tasks.register<JavaExec>("liveMemoryTrial") {
+    group = "verification"
+    description = "Synthetic memory checks. Paid calls require --args=paid, --args=compare-paid or --args=history-paid."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.k1taproject.chatwith.LiveMemoryTrial")
+    workingDir = rootDir
+    systemProperty("file.encoding", "UTF-8")
+    environment("CW_MODEL", System.getenv("CW_MODEL") ?: "")
 }

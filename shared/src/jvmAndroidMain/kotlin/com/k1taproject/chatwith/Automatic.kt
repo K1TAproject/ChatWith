@@ -106,7 +106,7 @@ class Automatic internal constructor(private val book: MemoryBook) {
             policy.retryAt > ms || ledger.end > 0 || chatting || plan.first.id <= policy.anchor)
             throw CancellationException("整理条件已变化")
         val charges = policy.today(now)
-        val tonight = now.toLocalDate().atTime(22, 0).atZone(now.zone).toInstant().toEpochMilli()
+        val tonight = now.toLocalDate().atTime(DAILY_TIME).atZone(now.zone).toInstant().toEpochMilli()
         val tomorrow = now.toLocalDate().plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
         val reserve = ms < tonight && ledger.receipts.none {
             it.last > policy.anchor && it.days?.contains(now.toLocalDate().toString()) == true

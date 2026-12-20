@@ -6,7 +6,7 @@ import java.time.ZonedDateTime
 import java.time.ZoneId
 
 class DailyTest {
-    private val time = ZonedDateTime.parse("2026-12-19T22:00:00+08:00[Asia/Shanghai]")
+    private val time = ZonedDateTime.parse("2026-12-19T23:59:00+08:00[Asia/Shanghai]")
     private val ms = time.toInstant().toEpochMilli()
     private val policy = AutoPolicy(true, 0, 0)
     private val ledger = Ledger(auto = policy)
@@ -16,23 +16,36 @@ class DailyTest {
     private val completed = ledger.copy(receipts = listOf(BatchReceipt(1,1,100,90,10,400,null,0,
         at = ms, days = listOf("2026-12-19"))))
 
-    @Test fun oneAfterTenAndEmpty() {
+    @Test fun oneAt2359AndEmpty() {
+        assertEquals(ms, schedule(time.minusSeconds(1), ledger, rows, false).at)
+        assertEquals("", schedule(time.minusSeconds(1), ledger, rows, false).trigger)
         assertEquals(DAILY, schedule(time, ledger, rows, false).trigger)
         assertEquals("", schedule(time, ledger, emptyList(), false).trigger)
         assertEquals("", schedule(time, ledger, rows, true).trigger)
         assertEquals("", schedule(time, ledger, listOf(message(1, 0)), false).trigger)
-        assertEquals(DAILY, schedule(time.plusMinutes(2), ledger, listOf(message(1, -1)), false).trigger)
+        assertEquals(DAILY, schedule(time.plusSeconds(20), ledger, listOf(message(1, 0)), false).trigger)
         assertEquals("", schedule(time, completed, rows, false).trigger)
     }
 
     @Test fun tailsWaitUntilNextNightAndRecoverAcrossMidnight() {
-        val tail = rows + message(2, -1)
+        val tail = rows + message(2, 0)
         assertEquals("", schedule(time.plusHours(1), completed, tail, false).trigger)
         assertEquals("", schedule(time.plusHours(3), completed, tail, false).trigger)
         assertEquals(RECOVERY, schedule(time.plusDays(1), completed, tail, false).trigger)
         assertEquals(RECOVERY, schedule(time.plusHours(3), ledger, rows, false).trigger)
         assertEquals(RECOVERY, schedule(time.plusDays(4).minusHours(1), ledger, rows, false).trigger)
         assertEquals(0, schedule(time.plusDays(4), completed, rows, false).pending)
+    }
+
+    @Test fun deferredRevisionDoesNotBlockOtherMessagesOrLoop() {
+        val issue = RevisionConflict(1, 2, 1, "修订冲突", ms + 86400000)
+        val deferred = ledger.copy(conflicts = listOf(issue))
+        assertEquals(issue.retryAt, schedule(time, deferred, rows, false).at)
+        assertEquals(2L, schedule(time, deferred, rows + message(2), false).first)
+        assertEquals(DAILY, schedule(time.plusDays(1), deferred, rows, false).trigger)
+        val held = ledger.copy(conflicts = listOf(issue.copy(retryAt = Long.MAX_VALUE)))
+        assertEquals(0L, schedule(time.plusDays(4), held, rows, false).at)
+        assertEquals(1, schedule(time.plusDays(4), held, rows, false).pending)
     }
 
     @Test fun thresholdsIdleAndReserve() {

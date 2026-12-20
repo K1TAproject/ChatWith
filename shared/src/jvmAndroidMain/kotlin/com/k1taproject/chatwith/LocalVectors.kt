@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
 
+private class DownloadFailure(val reason: String) : Exception()
 private const val REV = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
 private const val MODEL = "model_int8.onnx"
 private const val VOCAB = "vocab.txt"
@@ -68,6 +69,8 @@ class LocalVectors(private val directory: File) : AutoCloseable {
                 }
             } catch (_: CancellationException) {
                 status.value = VectorState("已取消 · 使用关键词")
+            } catch (e: DownloadFailure) {
+                status.value = VectorState("下载失败 · " + e.reason + " · 可重试或导入 ZIP")
             } catch (_: Exception) {
                 status.value = VectorState("安装或校验失败 · 可重试或导入模型包")
             } catch (_: LinkageError) {
@@ -79,26 +82,51 @@ class LocalVectors(private val directory: File) : AutoCloseable {
     }
 
     private suspend fun download() {
-        val client = OkHttpClient.Builder().readTimeout(50, TimeUnit.SECONDS).build()
+        val client = OkHttpClient.Builder().followSslRedirects(false)
+            .connectTimeout(12, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.MINUTES).build()
         for (name in files.keys) {
+            val existing = directory.resolve(name)
+            if (existing.isFile && runCatching { existing.inputStream().use { verify(name, it) } }.isSuccess) continue
             val path = if (name == VOCAB) name else "onnx/$name"
-            val url = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/$REV/$path"
-            val call = client.newCall(Request.Builder().url(url).build())
-            try {
-                suspendCancellableCoroutine { continuation ->
-                    continuation.invokeOnCancellation { call.cancel() }
-                    continuation.resumeWith(runCatching {
-                        call.execute().use { response ->
-                            check(response.isSuccessful)
-                            copy(name, response.body!!.byteStream())
-                        }
-                    })
+            val errors = mutableListOf<String>()
+            val sources = mapOf("huggingface.co" to "Xenova/bge-small-zh-v1.5/resolve/$REV",
+                "modelscope.cn" to "models/Xenova/bge-small-zh-v1.5/resolve/master")
+            for ((host, base) in sources) {
+                currentCoroutineContext().ensureActive()
+                status.value = VectorState("正在连接 $host · $name", working = true)
+                val url = "https://$host/$base/$path"
+                val call = client.newCall(Request.Builder().url(url).build())
+                try {
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        continuation.invokeOnCancellation { call.cancel() }
+                        continuation.resumeWith(runCatching {
+                            call.execute().use { response ->
+                                if (!response.isSuccessful) throw DownloadFailure("HTTP ${response.code}")
+                                copy(name, response.body!!.byteStream(), host)
+                            }
+                        })
+                    }
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val reason = when (e) {
+                        is DownloadFailure -> e.reason
+                        is java.net.UnknownHostException -> "域名解析失败"
+                        is javax.net.ssl.SSLException -> "安全连接失败"
+                        is java.io.InterruptedIOException -> "超时"
+                        is IllegalArgumentException -> "文件校验失败"
+                        else -> "连接或写入中断"
+                    }
+                    errors.add("$host $reason")
+                    if (errors.size == sources.size) throw DownloadFailure(errors.joinToString("，"))
                 }
-            } finally { call.cancel() }
+            }
         }
     }
 
-    private fun copy(name: String, input: InputStream) {
+    private fun copy(name: String, input: InputStream, source: String = "正在安装") {
         val tmp = directory.resolve("$name.part")
         tmp.outputStream().buffered().use { out ->
             var bytes = 0L
@@ -110,7 +138,7 @@ class LocalVectors(private val directory: File) : AutoCloseable {
                 bytes += count
                 require(bytes <= size)
                 out.write(buf, 0, count)
-                if (name == MODEL) status.value = VectorState("正在安装 · " + (bytes * 100 / size) + "%", working = true)
+                if (name == MODEL) status.value = VectorState("$source · " + (bytes * 100 / size) + "%", working = true)
             }
         }
         tmp.inputStream().use { verify(name, it) }

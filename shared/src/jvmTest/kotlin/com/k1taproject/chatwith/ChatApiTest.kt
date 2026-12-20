@@ -13,6 +13,20 @@ import org.junit.Test
 class ChatApiTest {
     private val profile = Profile("https://provider.example/v1/", "test", "云", "直率", "周末取胶卷")
 
+    @Test fun recoveredMessagesCannotAuthorizeWrites() {
+        val valid = """{"messages":["好"],"memories":[{"op":"CREATE","text":"周日取胶卷","bubble":1}]}"""
+        assertEquals(1, operations(valid, "").size)
+        for (raw in listOf("说明$valid", "$valid 稍后", valid.replace(":1", ":2"),
+                valid.replace("CREATE", "UNKNOWN"), valid.dropLast(1))) {
+            assertEquals(listOf("好"), parseMessages(raw))
+            assertTrue(operations(raw, "").isEmpty())
+        }
+        val states = mutableListOf<String>()
+        for (raw in listOf("""{"messages":["好"]}""", """{"messages":["好"],"memories":[]}""", "好"))
+            operations(raw, "") { states.add(it) }
+        assertEquals(3, states.distinct().size)
+    }
+
     @Test fun acceptsBaseAndFullEndpoint() {
         val full = "https://provider.example/v1/chat/completions"
         assertEquals(full, profile.chatUrl().toString())

@@ -1,5 +1,9 @@
 package com.k1taproject.chatwith
 
+import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -25,6 +29,15 @@ fun Profile.chatUrl() = endpoint.toHttpUrlOrNull()?.takeIf {
         if (!endpoint.trimEnd('/').endsWith("/chat/completions")) addPathSegments("chat/completions")
     }?.build()
 
+// Only a complete envelope can authorize writes. Text recovery is display-only.
+internal fun strictObject(content: String): JSONObject? = runCatching {
+    JsonReader(content.reader()).use { reader ->
+        reader.strictness = Strictness.STRICT
+        require(JsonParser.parseReader(reader).isJsonObject && reader.peek() == JsonToken.END_DOCUMENT)
+        JSONObject(content)
+    }
+}.getOrNull()
+
 internal fun parseMessages(content: String, mode: (String) -> Unit = {}): List<String> {
     mode("普通文本回退")
     val text = content.trim().replaceFirst(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
@@ -32,15 +45,17 @@ internal fun parseMessages(content: String, mode: (String) -> Unit = {}): List<S
     fun lines(value: String) = value.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     val objectStart = text.indexOf('{')
     val objectEnd = text.lastIndexOf('}')
-    val payload = if (objectStart >= 0 && objectEnd > objectStart && text.contains("\"messages\""))
-        text.substring(objectStart, objectEnd + 1)
+    val payload = if (objectStart >= 0 && (text.contains("\"messages\"") || text.contains("\"memories\"")))
+        text.substring(objectStart, if (objectEnd > objectStart) objectEnd + 1 else text.length)
     else text
     if (!payload.startsWith("{") && !payload.startsWith("[")) return lines(text)
 
     val obj = runCatching { JSONObject(payload) }.getOrNull()
     val array = obj?.optJSONArray("messages") ?: runCatching { JSONArray(payload) }.getOrNull()
     if (array != null) {
-        mode("结构化 JSON 数组")
+        mode(if (obj != null && strictObject(content) != null && array.length() > 0 &&
+            (0 until array.length()).all { (array.opt(it) as? String)?.isNotBlank() == true })
+            "结构化 JSON 数组" else "兼容格式恢复")
         return (0 until array.length()).mapNotNull {
             val item = array.opt(it)
             val value = item as? String ?: (item as? JSONObject)?.opt("content") as? String
@@ -54,11 +69,19 @@ internal fun parseMessages(content: String, mode: (String) -> Unit = {}): List<S
     val start = Regex(""""messages"\s*:\s*\[""").find(text)
     if (start != null) {
         mode("截断 JSON 恢复")
-        val strings = Regex(""""(?:\\.|[^"\\])*"""")
+        val strings = Regex("""\s*("(?:\\.|[^"\\])*")\s*(,|]|$)""")
         val partial = text.substring(start.range.last + 1).substringBefore("\"memories\"")
-        return strings.findAll(partial).mapNotNull { match ->
-            runCatching { JSONArray("[${match.value}]").getString(0).trim() }.getOrNull()
-        }.filter { it.isNotEmpty() }.toList()
+        return buildList {
+            var index = 0
+            while (index < partial.length) {
+                val match = strings.matchAt(partial, index) ?: break
+                val value = runCatching { JSONArray("[" + match.groupValues[1] + "]").getString(0).trim() }
+                    .getOrNull() ?: break
+                if (value.isNotEmpty()) add(value)
+                if (match.groupValues[2] != ",") break
+                index = match.range.last + 1
+            }
+        }
     }
     return if (obj != null || payload.startsWith('{') || payload.startsWith("[\"")) emptyList() else lines(text)
 }
@@ -103,13 +126,19 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 val json = JSONObject(raw)
                 val text = json.optJSONArray("choices")?.optJSONObject(0)
                     ?.optJSONObject("message")?.opt("content") as? String
-                if (text.isNullOrBlank()) throw ChatError("没有收到可用的文本回复")
+                if (text.isNullOrBlank()) {
+                    capture?.parsed("空响应")
+                    throw ChatError("没有收到可用的文本回复")
+                }
                 val usage = json.optJSONObject("usage")
                 val tokens = usage.count("total_tokens")
                 val detail = tokenDetail(usage, profile, estimate)
                 val messages = if (archive) emptyList() else parseMessages(text) { capture?.parsed(it) }.map { it.redact(key) }
                 if (!archive && messages.isEmpty()) throw ChatError("未能解析出聊天消息，请重试")
-                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail, text)
+                val truncated = json.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") == "length"
+                if (truncated) capture?.parsed("响应截断 · 仅恢复聊天")
+                return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail,
+                    if (truncated) "" else text)
             }
         } catch (e: IOException) {
             throw ChatError(when (e) {

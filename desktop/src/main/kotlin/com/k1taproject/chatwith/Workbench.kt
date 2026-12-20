@@ -137,7 +137,7 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                         if (r == null) Hint("暂无实际检索记录。可在「预览」中对比三种模式。") else RecallInfo(r)
                         Block("本轮记忆变化", round?.memoryEvents?.joinToString("\n")?.ifBlank { "无变化" } ?: "—")
                         val manual = ledger.receipts.filterNot { it.automatic }
-                        Block("手动整理 · 独立统计", "${task.text}\n已完成 ${manual.size} 批 · 合计 ${manual.sumOf { it.tokens?.toLong() ?: 0L }} Token（含估算）")
+                        Block("手动整理 · 独立统计", "${task.text}\n已检查 ${manual.size} 批 · ${ledger.conflicts.distinctBy { it.source }.size} 条来源待修订 · 合计 ${manual.sumOf { it.tokens?.toLong() ?: 0L }} Token（含估算）")
                         if (task.events.isNotEmpty()) Block("最近一批", task.events.joinToString("\n"))
                         key(cleared) { StagePanel(chat.engine.memories) }
                     } else if (round == null) {
@@ -170,6 +170,9 @@ internal fun Workbench(state: DesktopState, chat: DeskChat, rows: List<Message>,
                             d?.offPeakYuan?.let { Block("DeepSeek 参考费用", "空闲 ¥%.8f   高峰 ¥%.8f".format(it, it * 2)) }
                         }
                         2 -> {
+                            val modes = rounds.mapNotNull { it.parse }
+                            Block("本次运行 · 已解析 ${modes.size} 轮",
+                                modes.groupingBy { it }.eachCount().map { "${it.key} ${it.value} 次" }.joinToString(" · "))
                             Block("解析与队列", listOfNotNull(round.parse, round.state).joinToString(" · "))
                             round.bubbles.forEachIndexed { i, b -> Block("第 ${i + 1} 条 · ${b.status} · 计划等待 ${b.delay} ms", b.text) }
                             if (round.events.isNotEmpty()) Block("队列变化", round.events.joinToString("\n"))

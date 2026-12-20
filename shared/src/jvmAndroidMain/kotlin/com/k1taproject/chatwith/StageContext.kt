@@ -17,7 +17,7 @@ data class StageTrace(val reason: String, val range: String, val context: String
 private fun messageJson(m: Message) = JSONObject().put("source", m.id).put("role", m.role)
     .put("date", localDay(m.time).toString()).put("text", m.text)
 
-private fun instruction(p: Profile) = """整理聊天，只返回 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清时修订原印象，保留过去的真实事件。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。
+private fun instruction(p: Profile) = """整理聊天，只返回 JSON 对象 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清误解时用 UPDATE 修订原印象，text 只写当前理解，旧判断放 reason，保留真实事件。例 {"op":"UPDATE","id":2,"version":1,"text":"他可能更喜欢小范围活动","reason":"用户澄清","sources":[7]}。仅当用户明确自述且尚未记录时，另用 CREATE 保存偏好，引用用户原话的来源。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。
 $MEMORY_RULE
 角色：${p.name}。${p.persona}"""
 
@@ -35,7 +35,7 @@ private fun payload(p: Profile, input: List<Message>, background: List<Message>,
         }).toString()
     val messages = JSONArray().put(JSONObject().put("role", "system").put("content", rules))
         .put(JSONObject().put("role", "user").put("content", content))
-    return JSONObject().put("model", p.model).put("messages", messages) to
+    return p.payload(messages) to
         (messageTokens(rules) + messageTokens(content) + 3)
 }
 
@@ -47,7 +47,9 @@ internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): S
     val ids = input.map { it.id }.toSet()
     val direct = items.value.filter { n -> !n.deleted && n.active && n.sources.any(ids::contains) }
     val recall = recall(query, "", RecallMode.HYBRID, 1500, key, stage = true)
-    val candidates = (direct + recall.picked).distinctBy { it.id }
+    val targets = ledger.value.conflicts.filter { it.source in ids }.map { it.target }.toSet()
+    val disputed = items.value.filter { it.id in targets && !it.deleted && it.active && !it.locked }
+    val candidates = (disputed + direct + recall.picked).distinctBy { it.id }
     val refs = mutableListOf<Memory>()
     val reasons = mutableListOf<String>()
     val base = baseEstimate(p, input)
@@ -57,7 +59,7 @@ internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): S
             payload(p, input, emptyList(), refs + n).second > minOf(p.budget, base + 1500) -> "预算不足"
             else -> {
                 refs.add(n)
-                if (n in direct) "来源直接关联" else "话题相关"
+                when (n) { in disputed -> "待修订目标"; in direct -> "来源直接关联"; else -> "话题相关" }
             }
         }
         reasons.add("#${n.id} v${n.revision} · $reason")
@@ -71,7 +73,7 @@ internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): S
     if (built.second > p.budget) throw ChatError("本批超出输入预算")
     val view = recall.view!!
     val decisions = (reasons + "检索评分 · ${view.mode}" + view.selected +
-        view.excluded.filterNot { row -> direct.any { row.startsWith("#${it.id} ") } }).joinToString("\n")
+        view.excluded.filterNot { row -> (direct + disputed).any { row.startsWith("#${it.id} ") } }).joinToString("\n")
     return StageRequest(built.first, built.second, refs, decisions)
 }
 

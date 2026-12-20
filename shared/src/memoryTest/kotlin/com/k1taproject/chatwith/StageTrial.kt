@@ -51,6 +51,25 @@ suspend fun stageTrial(engine: ChatEngine, db: History, respond: (String) -> Uni
     book.save(note(7).copy(locked = true))
     apply("""{"op":"UPDATE","id":7,"text":"咖啡","sources":SOURCES}""")
     assertEquals("不喜欢咖啡", note(7).text)
+
+    // Successful sources remain covered while a category conflict can be revisited separately.
+    val ids = db.insert(listOf(Message(chatId = engine.id, role = "user", text = "我喜欢和熟人出门聚会"),
+        Message(chatId = engine.id, role = "assistant", text = "下次约他们去拍照吧")))
+    respond("""{"memories":[{"op":"UPDATE","id":3,"kind":"偏好","text":"喜欢和熟人出门","sources":[${ids.first()}]},
+        {"op":"CREATE","kind":"独立经历","text":"我提议约朋友拍照","sources":[${ids.last()}]}]}""")
+    archive.start(archive.plan(ids.first(), ids.last()))!!.join()
+    assertFalse(book.ledger.value.contains(ids.first()))
+    assertTrue(book.ledger.value.contains(ids.last()))
+    assertEquals(3L, book.ledger.value.conflicts.single().target)
+    assertTrue(archive.state.value.text.contains("部分完成"))
+    val retry = archive.plan(ids.first(), ids.last())
+    assertEquals(1, retry.count)
+    respond("""{"memories":[{"op":"UPDATE","id":3,"text":"他可能更喜欢和熟人出门","sources":[${ids.first()}]}]}""")
+    archive.start(retry)!!.join()
+    assertTrue(book.ledger.value.conflicts.isEmpty())
+    assertTrue(book.ledger.value.contains(ids.first()))
+    assertEquals("印象", note(3).kind)
+    assertTrue("熟人" in note(3).text)
 }
 
 suspend fun dailyTrial(engine: ChatEngine, db: History, respond: (String) -> Unit, calls: () -> Int) {

@@ -36,10 +36,15 @@ data class Memory(
     }
 }
 
-// Row zero stores completed source ranges and usage atomically with each successful batch.
+// Store only the evidence and target reference. A retry always requests a fresh proposal.
+data class RevisionConflict(val source: Long, val target: Long, val version: Int?, val reason: String,
+    val retryAt: Long = 0)
+
+// Old receipts cover a full range. New receipts may skip individual unresolved sources.
 data class BatchReceipt(val first: Long, val last: Long, val tokens: Int?, val input: Int?,
     val output: Int?, val latency: Long, val cost: Double?, val changes: Int,
-    val at: Long = 0, val automatic: Boolean = false, val days: List<String>? = null, val estimated: Boolean = false)
+    val at: Long = 0, val automatic: Boolean = false, val days: List<String>? = null, val estimated: Boolean = false,
+    val covered: List<Long>? = null, val partial: Boolean = false)
 data class AutoCharge(val day: String, val tokens: Int, val at: Long, val estimated: Boolean = true,
     val cost: Double? = null, val status: String = "待核对")
 data class AutoPolicy(
@@ -48,8 +53,9 @@ data class AutoPolicy(
     val lastOrdinary: Long = 0, val retryAt: Long = 0, val reason: String = "", val paused: Boolean = false
 )
 data class Ledger(val receipts: List<BatchReceipt> = emptyList(), val start: Long = 0, val end: Long = 0,
-    val auto: AutoPolicy = AutoPolicy()) {
-    fun contains(id: Long) = receipts.any { id in it.first..it.last }
+    val auto: AutoPolicy = AutoPolicy(), val conflicts: List<RevisionConflict> = emptyList()) {
+    fun contains(id: Long) = receipts.any { id in it.first..it.last && (it.covered == null || id in it.covered) }
+    internal fun retryAt(id: Long) = conflicts.firstOrNull { it.source == id }?.retryAt ?: 0L
 }
 
 class MemoryBook internal constructor(

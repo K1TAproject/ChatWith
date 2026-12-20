@@ -121,7 +121,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
             if (version != settings.version) throw ChatError("配置已更改，请重试")
             capture?.sent(ready.view(key))
             val answer = api.reply(profile, key, ready.history, ready.context, capture)
-            val ops = operations(answer.memoryResponse, key)
+            val ops = operations(answer.memoryResponse, key) { capture?.memories(listOf(it)) }
             if (ops.isNotEmpty()) capture?.memories(listOf("模型返回 ${ops.size} 项 · 按气泡送达确认"))
             val delays = answer.messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
             capture?.enqueue(answer, answer.messages.mapIndexed { i, text -> Bubble(text.redact(key), delays[i]) })

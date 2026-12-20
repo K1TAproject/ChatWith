@@ -39,6 +39,7 @@ class Archive internal constructor(private val book: MemoryBook) {
         val p = book.role.profile()
         val ledger = book.ledger.value
         val automatic = trigger != "手动整理"
+        val now = book.automatic.clock().toInstant().toEpochMilli()
         val all = book.messages(if (automatic) ledger.auto.anchor else 0)
         val turns = mutableListOf<MutableList<Message>>()
         for (m in all) {
@@ -65,7 +66,7 @@ class Archive internal constructor(private val book: MemoryBook) {
         for (turn in turns) {
             if (turn.none { it.id in firstId..lastId }) continue
             val pending = turn.filter { m ->
-                (!automatic || m.id in firstId..lastId) && !ledger.contains(m.id)
+                (!automatic || (m.id in firstId..lastId && ledger.retryAt(m.id) <= now)) && !ledger.contains(m.id)
             }
             skipped += turn.size - pending.size
             if (pending.isEmpty()) { finish(); continue }
@@ -93,12 +94,12 @@ class Archive internal constructor(private val book: MemoryBook) {
         if (!policy.enabled) throw ChatError("本角色未开启自动整理")
         val now = book.automatic.clock()
         val status = schedule(now, ledger, book.messages(policy.anchor), false)
-        if (status.pending == 0) throw ChatError("没有待整理的新增消息")
+        if (status.first == 0L) throw ChatError(status.label)
         val plan = buildPlan(status.first, status.last, status.trigger.ifEmpty { DAILY })
         val window = plan.batches.first()
         val key = if (book.role.hasKey) book.role.key() else ""
         val request = book.stageRequest(plan.profile, window, key)
-        val reserve = now.hour < 22 && ledger.receipts.none {
+        val reserve = now.toLocalTime() < DAILY_TIME && ledger.receipts.none {
             it.last > policy.anchor && it.days?.contains(now.toLocalDate().toString()) == true
         }
         val output = book.automatic.outputLimit(policy, request, reserve, now)
@@ -141,7 +142,10 @@ class Archive internal constructor(private val book: MemoryBook) {
                     progress.update { it.copy(text = "${plan.trigger} · 第 ${i+1} / ${plan.calls} 批") }
                     written += process(plan, window, i < plan.batches.lastIndex)
                 }
-                progress.update { it.copy(text = "整理完成 · 写入 $written 条") }
+                val pending = book.ledger.value.conflicts.map { it.source }.toSet()
+                val count = plan.batches.sumOf { w -> w.batch.count { it.id in pending } }
+                val result = if (count > 0) "部分完成 · $count 条来源待修订" else "整理完成"
+                progress.update { it.copy(text = "$result · 写入 $written 条") }
             } catch (_: CancellationException) {
                 progress.update { it.copy(text = "已暂停 · 保留完成的批次，已提交请求可能计费") }
             } catch (e: Exception) {
@@ -205,7 +209,7 @@ class Archive internal constructor(private val book: MemoryBook) {
             val now = book.automatic.clock()
             received = BatchReceipt(batch.first().id, batch.last().id, tokens, d.inputTokens, d.outputTokens,
                 response.latencyMs, d.offPeakYuan, 0, now.toInstant().toEpochMilli(), plan.automatic,
-                batch.map { localDay(it.time, now.zone).toString() }.distinct(), response.tokens == null && (d.inputTokens == null || d.outputTokens == null))
+                estimated = response.tokens == null && (d.inputTokens == null || d.outputTokens == null))
             val ops = operations(response.memoryResponse, key, strict = true)
             return book.gate.withLock {
                 currentCoroutineContext().ensureActive()
@@ -213,14 +217,26 @@ class Archive internal constructor(private val book: MemoryBook) {
                 if (manual != book.manualVersion) throw ChatError("用户已修改记忆，丢弃过时结果，请重新预估")
                 val changes = book.prepare(ops, request.refs, batch, archive = true, manualSnapshot = manual)
                 val events = changes.events.map { it.redact(key) }
-                val receipt = received.copy(changes = changes.rows.size)
                 val old = book.ledger.value
+                val scanned = batch.map { it.id }.toSet()
+                val conflicts = changes.conflicts.map {
+                    // One automatic retry at the next daily check, then wait for manual review.
+                    val retry = if (old.retryAt(it.source) != 0L) Long.MAX_VALUE else
+                        now.toLocalDate().plusDays(1).atTime(DAILY_TIME).atZone(now.zone).toInstant().toEpochMilli()
+                    it.copy(retryAt = retry)
+                }
+                val covered = batch.filterNot { msg -> conflicts.any { it.source == msg.id } }
+                val receipt = received.copy(changes = changes.rows.size, partial = conflicts.isNotEmpty(),
+                    days = covered.map { localDay(it.time, now.zone).toString() }.distinct(),
+                    covered = if (covered.size.toLong() == received.last - received.first + 1) null else covered.map { it.id })
                 val next = old.copy(receipts = old.receipts + receipt,
+                    conflicts = old.conflicts.filterNot { it.source in scanned } + conflicts,
                     start = if (remaining || plan.automatic) old.start else 0,
                     end = if (remaining || plan.automatic) old.end else 0)
-                book.commit(changes.rows, if (plan.automatic) book.automatic.settle(next, receipt, "已完成") else next)
+                val outcome = if (receipt.partial) "修订冲突" else "已完成"
+                book.commit(changes.rows, if (plan.automatic) book.automatic.settle(next, receipt, outcome) else next)
                 reserved = false
-                trace = trace.copy(result = events.joinToString("\n").ifBlank { "无须修改" })
+                trace = trace.copy(result = "$outcome · " + events.joinToString("\n").ifBlank { "无须修改" })
                 if (serial == generation) progress.update { it.copy(events = events) }
                 changes.rows.size
             }

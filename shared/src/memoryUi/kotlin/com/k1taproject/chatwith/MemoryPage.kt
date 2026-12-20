@@ -130,7 +130,7 @@ internal fun MemoryPage(book: MemoryBook, name: String, onBack: () -> Unit, offl
                             Button(onClick = { runtime.install() }) { Text("下载模型") }
                             offline(runtime)
                         }
-                        Detail("各角色共用模型文件，记忆和索引独立。安装后自动建库，计算在本机完成。未安装或建库期间仍可用关键词。移除模型不会删除记忆。")
+                        Detail("下载优先连接 Hugging Face，失败后尝试 ModelScope。各角色共用模型文件，记忆和索引独立。安装后自动建库，计算在本机完成。未安装或建库期间仍可用关键词。移除模型不会删除记忆。")
                     }
                 }
             }
@@ -243,6 +243,16 @@ private fun ArchivePanel(book: MemoryBook) {
                 }
             }
         }
+        if (ledger.conflicts.isNotEmpty()) {
+            val issues = ledger.conflicts
+            Detail("待修订 ${issues.distinctBy { it.source }.size} 条来源 · ${issues.first().reason}")
+            if (!state.busy) {
+                val issue = issues.first()
+                OutlinedButton(onClick = { preview(issue.source, issue.source) }, enabled = !preparing) {
+                    Text("复核来源 #${issue.source} · 预估本轮")
+                }
+            }
+        }
         if (state.busy || preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.text.isNotBlank()) Text(state.text)
         if (state.busy) TextButton(onClick = { scope.launch { archive.pause() } }) { Text("暂停整理") }
@@ -256,7 +266,7 @@ private fun ArchivePanel(book: MemoryBook) {
         val reported = all.filterNot { it.estimated }.mapNotNull { it.tokens }
         val costs = all.mapNotNull { it.cost }
         if (costs.isNotEmpty()) Detail("空闲参考 ¥%.6f · 覆盖 ${costs.size} 批".format(costs.sum()))
-        Detail("已完成 ${all.size} 批  ·  ${all.sumOf { it.changes }} 次写入\n实报 ${reported.sumOf { it.toLong() }} Token（覆盖 ${reported.size} 批）")
+        Detail("已检查 ${all.size} 批 · 其中 ${all.count { it.partial }} 批曾有冲突  ·  ${all.sumOf { it.changes }} 次写入\n实报 ${reported.sumOf { it.toLong() }} Token（覆盖 ${reported.size} 批）")
         all.lastOrNull()?.let { Detail("上一批  ·  输入 ${it.input ?: "—"}  /  输出 ${it.output ?: "—"}  ·  ${it.latency} ms") }
         Detail("整理使用本角色已保存的连接，另行计费。失败或取消的请求也可能产生费用。退出后可继续未完成批次。")
     }
@@ -290,8 +300,8 @@ private fun AutomaticPanel(book: MemoryBook, ledger: Ledger, busy: Boolean) {
         Text("自动阶段整理", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         Switch(policy.enabled, { if (it) confirm = true else save(false) })
     }
-    Detail("使用当前角色已保存的连接，可能额外计费。首次开启不回扫旧聊天。空闲时按增量整理，22:00 起检查当天遗漏。")
-    ledger.receipts.lastOrNull { it.at > 0 }?.let { Detail("上次成功  " + stamp(it.at)) }
+    Detail("使用当前角色已保存的连接，可能额外计费。首次开启不回扫旧聊天。空闲时按增量整理，23:59 起检查当天遗漏。")
+    ledger.receipts.lastOrNull { it.at > 0 && !it.partial }?.let { Detail("上次成功  " + stamp(it.at)) }
     if (policy.enabled) {
         Detail("待整理 ${status.pending} 条 · ${status.label}" + if (status.at > 0) "\n预计检查  ${stamp(status.at)}（系统可能推迟）" else "")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

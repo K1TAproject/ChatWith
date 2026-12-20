@@ -5,6 +5,7 @@ import java.time.ZonedDateTime
 data class AutoStatus(val pending: Int = 0, val label: String = "未开启", val at: Long = 0,
     val trigger: String = "", val first: Long = 0, val last: Long = 0)
 
+internal val DAILY_TIME = java.time.LocalTime.of(23, 59)
 internal const val MINUTE = 60_000L
 internal const val ORDINARY = "普通整理"
 internal const val DAILY = "每日兜底"
@@ -17,12 +18,17 @@ internal fun AutoPolicy.today(now: ZonedDateTime) = charges.filter {
 internal fun schedule(now: ZonedDateTime, ledger: Ledger, messages: List<Message>, busy: Boolean): AutoStatus {
     val policy = ledger.auto
     if (!policy.enabled) return AutoStatus()
-    val pending = messages.filter { it.id > policy.anchor && !ledger.contains(it.id) }
-    if (pending.isEmpty()) return AutoStatus(label = "没有待整理消息")
     val ms = now.toInstant().toEpochMilli()
+    val waiting = messages.filter { it.id > policy.anchor && !ledger.contains(it.id) }
+    if (waiting.isEmpty()) return AutoStatus(label = "没有待整理消息")
+    val pending = waiting.filter { ledger.retryAt(it.id) <= ms }
+    val retry = waiting.map { ledger.retryAt(it.id) }.filter { it > ms && it != Long.MAX_VALUE }.minOrNull()
+    if (pending.isEmpty()) return AutoStatus(waiting.size,
+        if (retry == null) "修订冲突，请手动复核" else "修订冲突，等待重新判断",
+        if (policy.paused) 0 else retry ?: 0)
     val today = now.toLocalDate()
     val zone = now.zone
-    val tonight = today.atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
+    val tonight = today.atTime(DAILY_TIME).atZone(zone).toInstant().toEpochMilli()
     val tomorrow = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     val covered = ledger.receipts.filter { it.last > policy.anchor }.flatMap { it.days.orEmpty() }.toSet()
     val uncovered = pending.firstOrNull { localDay(it.time, zone).toString() !in covered }
@@ -37,7 +43,7 @@ internal fun schedule(now: ZonedDateTime, ledger: Ledger, messages: List<Message
         enough && ms >= normalAt -> ORDINARY
         else -> ""
     }
-    val result = AutoStatus(pending.size, first = pending.first().id, last = pending.last().id)
+    val result = AutoStatus(waiting.size, first = pending.first().id, last = pending.last().id)
     fun delay(reason: String, until: Long = 0) = result.copy(label = reason, at = until)
     if (policy.paused) return delay(policy.reason.ifBlank { "已暂停" })
     if (ledger.end > 0) return delay("手动整理未完成，请继续或结束手动任务")
@@ -45,9 +51,9 @@ internal fun schedule(now: ZonedDateTime, ledger: Ledger, messages: List<Message
     if (charges.size >= policy.calls || charges.sumOf { it.tokens.toLong() } >= policy.tokens)
         return delay("今日自动额度已用完", tomorrow)
     if (policy.retryAt > ms) return delay(policy.reason, policy.retryAt)
-    val fallback = if (ms < tonight) tonight else today.plusDays(1).atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
+    val fallback = if (ms < tonight) tonight else today.plusDays(1).atTime(DAILY_TIME).atZone(zone).toInstant().toEpochMilli()
     if (due.isEmpty()) return if (enough && normalAt < fallback) delay("等待空闲与间隔", normalAt)
-        else delay("等待晚间检查", fallback)
+        else delay("等待晚间检查", minOf(fallback, retry ?: fallback))
     if (busy || ms < pending.last().time + 5_000)
         return delay("等待本轮收发结束", ms + 10_000)
     if (due != DAILY && ms < tonight && charges.size >= policy.calls - 1 && today.toString() !in covered)
