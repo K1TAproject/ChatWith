@@ -10,6 +10,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+// Keep emphatic punctuation together. A quoted passage is one unit even across lines.
+private val breaks = Regex("""“[^”]*”|"[^"]*"|[，,。；;：:\r\n]+|[！？!?…]+|\.{2,}|(?<![a-zA-Z0-9])\.|\.(?![a-zA-Z0-9])""")
+private val periods = Regex("""。|(?<![.a-zA-Z0-9])\.(?!\.)|(?<!\.)\.(?![.a-zA-Z0-9])""")
+
+internal fun replyBubbles(text: String): List<String> = buildList {
+    var start = 0
+    for (match in breaks.findAll(text)) {
+        val mark = match.value.first()
+        if (mark == '“' || mark == '"') continue
+        val end = match.range.last + 1
+        val keep = mark in "！？!?…" || (mark == '.' && match.value.length > 1)
+        val part = text.substring(start, if (keep) end else match.range.first).replace(periods, "").trim()
+        if (part.isNotEmpty()) add(part)
+        start = end
+    }
+    val tail = text.substring(start).replace(periods, "").trim()
+    if (tail.isNotEmpty()) add(tail)
+}
+
 open class ChatEngine(private val dao: History, private val settings: RoleSettings, private val api: ChatApi,
     val traces: TraceBook? = null, vectors: LocalVectors? = null) {
     val id = settings.id
@@ -123,9 +142,16 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
             val answer = api.reply(profile, key, ready.history, ready.context, capture)
             val ops = operations(answer.memoryResponse, key) { capture?.memories(listOf(it)) }
             if (ops.isNotEmpty()) capture?.memories(listOf("模型返回 ${ops.size} 项 · 按气泡送达确认"))
-            val delays = answer.messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
-            capture?.enqueue(answer, answer.messages.mapIndexed { i, text -> Bubble(text.redact(key), delays[i]) })
-            for ((index, text) in answer.messages.withIndex()) {
+            // Commit a model bubble's memory only after all of its visible parts arrive.
+            val messages = mutableListOf<String>()
+            val completed = mutableMapOf<Int, Int>()
+            answer.messages.forEachIndexed { original, text ->
+                if (messages.addAll(replyBubbles(text))) completed[messages.lastIndex] = original + 1
+            }
+            if (messages.isEmpty()) throw ChatError("没有收到可显示的回复")
+            val delays = messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
+            capture?.enqueue(answer, messages.mapIndexed { i, text -> Bubble(text.redact(key), delays[i]) })
+            for ((index, text) in messages.withIndex()) {
                 val first = index == 0
                 timing.awaitDelivery(delays[index]) { paused ->
                     capture?.step(index, if (paused) "输入暂停" else "等待发送")
@@ -140,7 +166,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
                     lastId = dao.insert(listOf(message)).single()
                     memories.automatic.wake()
                     capture?.step(index, "已送达")
-                    val due = ops.filter { it.bubble == index + 1 || (first && it.bubble == 0) }
+                    val due = ops.filter { it.bubble == completed[index] || (first && it.bubble == 0) }
                     if (due.isNotEmpty() || ready.recall.picked.isNotEmpty()) {
                         try {
                             val changes = memories.prepare(due, ready.recall.picked, pending, false,

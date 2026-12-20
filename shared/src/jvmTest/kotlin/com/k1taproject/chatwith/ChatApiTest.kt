@@ -13,6 +13,16 @@ import org.junit.Test
 class ChatApiTest {
     private val profile = Profile("https://provider.example/v1/", "test", "云", "直率", "周末取胶卷")
 
+    @Test fun splitOnlyOutsideQuotesAndPreservePunctuationRuns() {
+        assertEquals(listOf("这个我还真没印象了……", "哪个包我也记不清", "你翻翻当时背的那个？",
+            "要是记得是哪种供电的、什么颜色", "我帮你一起捋"),
+            replyBubbles("这个我还真没印象了……哪个包我也记不清。\n你翻翻当时背的那个？要是记得是哪种供电的、什么颜色，我帮你一起捋。"))
+        assertEquals(listOf("她说“啊？好，明天见”", "我说\"好，等你！\"", "真的？！", "嗯"),
+            replyBubbles("她说“啊？好，明天见。”，我说\"好，等你！\"。真的？！嗯。"))
+        assertEquals(listOf("3.14", "好...", "OK"), replyBubbles("3.14，好...OK."))
+        assertTrue(replyBubbles("。，。").isEmpty())
+    }
+
     @Test fun recoveredMessagesCannotAuthorizeWrites() {
         val valid = """{"messages":["好"],"memories":[{"op":"CREATE","text":"周日取胶卷","bubble":1}]}"""
         assertEquals(1, operations(valid, "").size)
