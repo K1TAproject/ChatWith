@@ -114,23 +114,35 @@ internal fun MemoryPage(book: MemoryBook, name: String, onBack: () -> Unit, offl
                     val state by runtime.state.collectAsState()
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("启用语义检索", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            Switch(state.enabled, { on -> scope.launch(kotlinx.coroutines.Dispatchers.IO) { runtime.enable(on) } },
+                                enabled = !state.working)
+                        }
                         Text("BGE-small-zh-v1.5", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Detail("中文语义检索  ·  INT8  ·  约 23 MiB\nBAAI · MIT  /  Xenova ONNX · Hugging Face")
+                        Detail("内置中文模型  ·  INT8  ·  约 23 MiB\nBAAI · MIT  /  Xenova ONNX")
                         Text(state.label)
                         val valid = records.filter { it.active && !it.deleted }
                         val done = valid.count { !book.needsIndex(it) }
                         if (state.ready) {
                             Detail("已建立索引  $done / ${valid.size} 条")
                             if (done < valid.size) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            OutlinedButton(onClick = runtime::remove) { Text("移除本机模型") }
+                            else if (done > 0) OutlinedButton(onClick = {
+                                scope.launch {
+                                    runCatching { book.rebuildIndex() }.onFailure { error = "重建索引失败，请重试" }
+                                }
+                            }) { Text("重建当前角色索引") }
                         } else if (state.working) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             TextButton(onClick = runtime::cancel) { Text("取消") }
-                        } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { runtime.install() }) { Text("下载模型") }
-                            offline(runtime)
+                        } else if (state.enabled) {
+                            Button(onClick = { runtime.install() }) { Text("重试内置模型") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { runtime.repairOnline() }) { Text("联网修复") }
+                                offline(runtime)
+                            }
                         }
-                        Detail("下载优先连接 Hugging Face，失败后尝试 ModelScope。各角色共用模型文件，记忆和索引独立。安装后自动建库，计算在本机完成。未安装或建库期间仍可用关键词。移除模型不会删除记忆。")
+                        Detail("本机所有角色共用此开关和模型，各自保存记忆和索引。检索在本机完成，无需联网。关闭或模型不可用时仍可用关键词检索。")
                     }
                 }
             }

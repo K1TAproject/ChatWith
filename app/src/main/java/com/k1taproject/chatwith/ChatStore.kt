@@ -146,7 +146,7 @@ class ChatApp : Application() {
         Room.databaseBuilder(this, ChatDatabase::class.java, "chat.db").addMigrations(addChatId, addUsage, addMemories).build().chat()
     }
     private val api by lazy { ChatApi() }
-    private val vectors by lazy { LocalVectors(filesDir.resolve("vectors")) }
+    private val vectors by lazy { LocalVectors(filesDir.resolve("vectors")) { assets.open(BUNDLED_MODEL) } }
     private val stores = mutableMapOf<Int, ChatStore>()
     private val chats by lazy { getSharedPreferences("chats", MODE_PRIVATE) }
     // Older installs have only a contiguous count. Never reuse a deleted ID (including pending work).

@@ -19,6 +19,7 @@ import java.util.zip.ZipInputStream
 import kotlin.math.sqrt
 
 private class DownloadFailure(val reason: String) : Exception()
+const val BUNDLED_MODEL = "ChatWith-BGE-small-zh-v1.5-int8.zip"
 private const val REV = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
 private const val MODEL = "model_int8.onnx"
 private const val VOCAB = "vocab.txt"
@@ -27,9 +28,11 @@ private val files = mapOf(
     MODEL to (23903394L to "b9837c19ce154ff0726d398ee77abbc03a7faf0476c6f93016c84e531be7ebb5")
 )
 
-data class VectorState(val label: String, val ready: Boolean = false, val working: Boolean = false)
+data class VectorState(val label: String, val ready: Boolean = false, val working: Boolean = false, val enabled: Boolean = true)
 
-class LocalVectors(private val directory: File) : AutoCloseable {
+class LocalVectors(private val directory: File, private val bundled: (() -> InputStream)? = null) : AutoCloseable {
+    private val disabled = directory.resolve("disabled")
+    private val off = VectorState("已关闭 · 使用关键词", enabled = false)
     internal val version = "$REV/cls-int8-1"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val status = MutableStateFlow(VectorState("未安装 · 使用关键词"))
@@ -38,33 +41,62 @@ class LocalVectors(private val directory: File) : AutoCloseable {
     private var task: Job? = null
 
     init {
-        if (files.keys.all { directory.resolve(it).isFile }) install(checkOnly = true)
+        if (disabled.exists()) status.value = off
+        else if (bundled != null) install()
     }
 
-    @Synchronized fun install(zip: (() -> InputStream)? = null, checkOnly: Boolean = false) {
+    @Synchronized fun enable(on: Boolean) {
+        if (status.value.working || on == status.value.enabled) return
+        if (on) {
+            if (disabled.exists() && !disabled.delete()) {
+                status.value = off.copy(label = "无法保存设置，请重试")
+                return
+            }
+            install()
+        } else {
+            if (runCatching { directory.mkdirs(); disabled.createNewFile() || disabled.exists() }.getOrDefault(false)) {
+                encoder?.close()
+                encoder = null
+                status.value = off
+            } else status.value = status.value.copy(label = "无法保存设置，请重试")
+        }
+    }
+
+    private fun valid(name: String): Boolean {
+        val file = directory.resolve(name)
+        if (!file.isFile || file.length() != files.getValue(name).first) return false
+        return runCatching { file.inputStream().use { verify(name, it) } }.isSuccess
+    }
+
+    // The bundled stream is opened only when an installed file is missing or corrupt.
+    fun install(zip: () -> InputStream = checkNotNull(bundled)) = start(zip)
+    fun repairOnline() = start(null)
+
+    @Synchronized private fun start(zip: (() -> InputStream)?) {
         if (status.value.working || status.value.ready) return
         status.value = VectorState("正在校验模型…", working = true)
         task = scope.launch {
             try {
                 directory.mkdirs()
-                if (!checkOnly) {
-                    if (zip == null) download()
-                    else ZipInputStream(zip()).use { stream ->
-                        val missing = files.keys.toMutableSet()
+                if (zip == null) download()
+                else {
+                    val missing = files.keys.filterNot(::valid).toMutableSet()
+                    if (missing.isNotEmpty()) ZipInputStream(zip()).use { stream ->
+                        val seen = mutableSetOf<String>()
                         while (missing.isNotEmpty()) {
+                            ensureActive()
                             val name = stream.nextEntry?.name ?: error("incomplete")
-                            require(missing.remove(name))
-                            copy(name, stream)
+                            require(name in files && seen.add(name))
+                            if (missing.remove(name)) copy(name, stream)
                         }
                     }
                 }
-                for (name in files.keys) directory.resolve(name).inputStream().use { verify(name, it) }
                 ensureActive()
                 val loaded = Encoder(directory)
                 synchronized(this@LocalVectors) {
                     if (isActive) {
                         encoder = loaded
-                        status.value = VectorState("已启用 · 512 维", ready = true)
+                        status.value = VectorState("混合检索已就绪 · 512 维", ready = true)
                     } else loaded.close()
                 }
             } catch (_: CancellationException) {
@@ -72,7 +104,7 @@ class LocalVectors(private val directory: File) : AutoCloseable {
             } catch (e: DownloadFailure) {
                 status.value = VectorState("下载失败 · " + e.reason + " · 可重试或导入 ZIP")
             } catch (_: Exception) {
-                status.value = VectorState("安装或校验失败 · 可重试或导入模型包")
+                status.value = VectorState("加载或校验失败 · 暂用关键词")
             } catch (_: LinkageError) {
                 status.value = VectorState("设备暂不支持推理 · 使用关键词")
             } finally {
@@ -86,8 +118,7 @@ class LocalVectors(private val directory: File) : AutoCloseable {
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES).build()
         for (name in files.keys) {
-            val existing = directory.resolve(name)
-            if (existing.isFile && runCatching { existing.inputStream().use { verify(name, it) } }.isSuccess) continue
+            if (valid(name)) continue
             val path = if (name == VOCAB) name else "onnx/$name"
             val errors = mutableListOf<String>()
             val sources = mapOf("huggingface.co" to "Xenova/bge-small-zh-v1.5/resolve/$REV",
@@ -160,13 +191,6 @@ class LocalVectors(private val directory: File) : AutoCloseable {
     }
 
     fun cancel() { task?.cancel() }
-    @Synchronized fun remove() {
-        if (status.value.working) return
-        encoder?.close()
-        encoder = null
-        files.keys.forEach { directory.resolve(it).delete() }
-        status.value = VectorState("未安装 · 使用关键词")
-    }
     @Synchronized internal fun embed(text: String): FloatArray? = try {
         encoder?.encode(text)
     } catch (_: Exception) {

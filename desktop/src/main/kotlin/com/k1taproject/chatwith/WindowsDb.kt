@@ -17,7 +17,11 @@ private fun ResultSet.row() = Message(
 )
 
 internal class WindowsDb(directory: Path) : History, AutoCloseable {
-    val vectors by lazy { LocalVectors(directory.resolve("vectors").toFile()) }
+    val vectors by lazy {
+        LocalVectors(directory.resolve("vectors").toFile()) {
+            checkNotNull(WindowsDb::class.java.getResourceAsStream("/$BUNDLED_MODEL"))
+        }
+    }
     private val db = DriverManager.getConnection("jdbc:sqlite:" + Files.createDirectories(directory).resolve("chat.db"))
     val revision = MutableStateFlow(0L)
     init {

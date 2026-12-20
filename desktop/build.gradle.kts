@@ -4,8 +4,11 @@ plugins {
     application
 }
 
-version = "0.2.2"
-sourceSets.main { kotlin.srcDir("../shared/src/memoryUi/kotlin") }
+version = "0.2.3"
+sourceSets.main {
+    kotlin.srcDir("../shared/src/memoryUi/kotlin")
+    resources.srcDir("../shared/model")
+}
 sourceSets.test { kotlin.srcDir("../shared/src/memoryTest/kotlin") }
 application { mainClass.set("com.k1taproject.chatwith.MainKt") }
 java {
@@ -32,5 +35,4 @@ tasks.register<JavaExec>("liveMemoryTrial") {
     mainClass.set("com.k1taproject.chatwith.LiveMemoryTrial")
     workingDir = rootDir
     systemProperty("file.encoding", "UTF-8")
-    environment("CW_MODEL", System.getenv("CW_MODEL") ?: "")
 }

@@ -102,31 +102,30 @@ class ChatStoreTest {
         val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "cw-download").toFile()
         val vectors = LocalVectors(dir)
         try {
-            vectors.install()
+            vectors.repairOnline()
             val result = withTimeout(660000) { vectors.state.first { !it.working } }
             assertTrue(result.label, result.ready)
             assertFalse(dir.listFiles().orEmpty().any { it.name.endsWith(".part") })
         } finally {
-            vectors.remove()
             vectors.close()
-            dir.delete()
+            dir.deleteRecursively()
         }
         Unit
     }
 
     @Test fun localSemanticRecall() = runBlocking {
-        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("cwModel") == "true")
-        val file = context.cacheDir.resolve("cw020.zip")
-        val vectors = LocalVectors(context.cacheDir.resolve("cw-vector-test"))
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "cw-bundled").toFile()
+        val vectors = LocalVectors(dir) { context.assets.open(BUNDLED_MODEL) }
         val engine = ChatStore(db.chat(), settings, ChatApi(client), vectors)
         try {
-            val result = checkSemanticTrial(engine, vectors, file)
+            val result = checkSemanticTrial(engine, vectors)
             android.util.Log.i("CWTrial", result)
             assertTrue(requests.isEmpty())
         } finally {
             engine.memories.stop()
-            vectors.remove()
             vectors.close()
+            dir.deleteRecursively()
+            Unit
         }
     }
 

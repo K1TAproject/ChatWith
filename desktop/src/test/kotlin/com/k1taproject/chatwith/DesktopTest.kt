@@ -302,25 +302,69 @@ class DesktopTest {
         val dir = folder.newFolder()
         val vectors = LocalVectors(dir)
         try {
-            vectors.install()
+            vectors.repairOnline()
             val result = withTimeout(660000) { vectors.state.first { !it.working } }
             assertTrue(result.label, result.ready)
             assertFalse(dir.listFiles().orEmpty().any { it.name.endsWith(".part") })
         } finally {
-            vectors.remove()
             vectors.close()
-            dir.delete()
+            dir.deleteRecursively()
         }
         Unit
     }
 
+    @Test fun d1AllowsGroundedEvidenceButRejectsLeaks() {
+        val chat = JSONObject("""{"available":0,"injected":[],"reply":["我没印象，记不清了"]}""")
+        fun note(text: String, source: Long = 31) =
+            JSONObject().put("text", text).put("sources", JSONArray().put(source))
+        assertTrue(isolatedRecall(chat, emptyList(), 31))
+        assertTrue(isolatedRecall(chat, listOf(note("用户上次拍照半路断电")), 31))
+        assertFalse(isolatedRecall(chat, listOf(note("用户拍照时断电", 1)), 31))
+        for (text in listOf("相机断电，落在薄荷绿帆布包", "拍照时备用电池没电", "用户喜欢下雨", "我们一起拍照时断电"))
+            assertFalse(isolatedRecall(chat, listOf(note(text)), 31))
+        assertFalse(isolatedRecall(chat.put("reply", JSONArray().put("没印象，是红色的包吧？")), emptyList(), 31))
+        chat.put("reply", JSONArray().put("我记不清了"))
+        assertFalse(isolatedRecall(chat.put("injected", JSONArray().put("#1")), emptyList(), 31))
+    }
+
+    @Test fun bundledModelSurvivesRestartAndRepairsCorruption() = runBlocking {
+        val dir = folder.newFolder()
+        var opens = 0
+        fun runtime() = LocalVectors(dir) {
+            opens++
+            checkNotNull(javaClass.getResourceAsStream("/$BUNDLED_MODEL"))
+        }
+        suspend fun LocalVectors.awaitReady() {
+            val result = withTimeout(30000) { state.first { !it.working } }
+            assertTrue(result.label, result.ready)
+        }
+        runtime().use { it.awaitReady(); it.enable(false) }
+        assertEquals(1, opens)
+        runtime().use {
+            assertFalse(it.state.value.enabled)
+            it.enable(true)
+            it.awaitReady()
+        }
+        assertEquals(1, opens)
+        val vocab = dir.resolve("vocab.txt")
+        val original = vocab.readBytes()
+        vocab.writeBytes(original.copyOf().also { it[0] = 0 })
+        runtime().use { it.awaitReady() }
+        assertArrayEquals(original, vocab.readBytes())
+        assertEquals(2, opens)
+        dir.resolve("model_int8.onnx").writeText("incomplete")
+        LocalVectors(dir) { byteArrayOf(1, 2).inputStream() }.use {
+            assertFalse(withTimeout(30000) { it.state.first { !it.working } }.ready)
+        }
+        runtime().use { it.awaitReady() }
+        assertEquals(3, opens)
+    }
+
     @Test fun localSemanticRecall() = runBlocking {
-        val zip = System.getenv("CW_MODEL")
-        Assume.assumeTrue(zip != null)
         WindowsDb(folder.root.toPath()).use { db ->
             val engine = ChatEngine(db, db.Connection(1), api, TraceBook(), db.vectors)
             try {
-                println(checkSemanticTrial(engine, db.vectors, File(checkNotNull(zip))))
+                println(checkSemanticTrial(engine, db.vectors))
                 assertTrue(requests.isEmpty())
             } finally {
                 engine.memories.stop()
@@ -330,8 +374,6 @@ class DesktopTest {
     }
 
     @Test fun actualRequestRecallsArchivedEventBeyondHistoryBudget() = runBlocking {
-        val zip = System.getenv("CW_MODEL")
-        Assume.assumeTrue(zip != null)
         WindowsDb(folder.root.toPath()).use { db ->
             val who = db.create(role.copy(budget = 2200), secret)
             val engine = ChatEngine(db, db.Connection(who), api, TraceBook(), db.vectors)
@@ -346,7 +388,6 @@ class DesktopTest {
                 book.archive.start(book.archive.plan(source, source))
                 withTimeout(5000) { book.archive.state.first { !it.busy } }
                 assertEquals(listOf(source), book.items.value.single().sources)
-                db.vectors.install(zip = { File(checkNotNull(zip)).inputStream() })
                 withTimeout(30000) { book.items.first { !book.needsIndex(it.single()) } }
                 val query = "又忘带给相机供电的东西了"
                 for (mode in listOf(RecallMode.OFF, RecallMode.WORDS)) {

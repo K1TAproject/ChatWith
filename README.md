@@ -1,24 +1,26 @@
 # ChatWith
 
-ChatWith v0.2.2 支持 Android 8.0 及以上和 Windows 10/11 x64。两端分别保存角色、聊天和记忆，启动时打开上次会话。每个角色可以使用自己的模型与 API Key。聊天回复和历史整理需要联网，记忆检索在本机完成。无需注册 CW 账号、部署服务器或让另一台设备保持开机。
+ChatWith v0.2.3 支持 Android 8.0 及以上和 Windows 10/11 x64。两端分别保存角色、聊天和记忆，启动时打开上次会话。每个角色可以使用自己的模型与 API Key。聊天回复和历史整理需要联网，记忆检索在本机完成。无需注册 CW 账号、部署服务器或让另一台设备保持开机。
 
 [开发进度](docs/progress.md) 汇总各版本的目标、设计、验收结果和下一步计划。下文介绍当前安装包的用法。
 
 ## 安装
 
-- **Android** 直接安装 `ChatWith-0.2.2.apk`。从 v0.2.0 或 v0.2.1 升级时请选择覆盖安装，卸载会丢失本机数据。
-- **Windows** 运行 `ChatWith-0.2.2-windows-x64.exe`，或完整解压同名 ZIP 后打开 `ChatWith\ChatWith.exe`。两个版本均自带运行环境，共用当前用户的本机数据。更新前退出程序，解压版请解压到新目录。开发测试包未做 Windows 代码签名，请先核对来源和 SHA-256。
+- **Android** 直接安装 `ChatWith-0.2.3.apk`。从 v0.2.0、v0.2.1 或 v0.2.2 升级时请选择覆盖安装，卸载会丢失本机数据。
+- **Windows** 运行 `ChatWith-0.2.3-windows-x64.exe`，或完整解压同名 ZIP 后打开 `ChatWith\ChatWith.exe`。两个版本均自带运行环境，共用当前用户的本机数据。更新前退出程序，解压版请解压到新目录。开发测试包未做 Windows 代码签名，请先核对来源和 SHA-256。
 
 ## 试用角色记忆库
 
 在已保存的角色设置中打开“记忆库 · 整理历史与语义检索”。想先试效果，可以用导入的角色副本，或手动新增几条记忆。
 
-1. **语义检索**默认使用关键词。点“下载模型”会先访问 Hugging Face，失败时自动改用 ModelScope。两处都要通过同一份文件长度和 SHA-256 校验。若网络受限可选“导入 ZIP”，直接打开 `ChatWith-BGE-small-zh-v1.5-int8.zip`，无需解压。应用校验模型和词表后自动建索引。两端各装一次，同一设备上的角色共用模型文件，各自保存记忆和索引。移除模型后仍可用关键词检索。模型来自 [BAAI](https://huggingface.co/BAAI/bge-small-zh-v1.5)，采用 [Xenova 的 ONNX INT8 版本](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)。
+1. **语义检索**默认开启。双端安装包内置 BGE-small-zh-v1.5 INT8，首次启动自动在本机校验、解压和建索引，无需下载或导入。索引就绪后，聊天和阶段整理会结合关键词与向量查找记忆。所有角色共用模型和开关，记忆及索引按角色隔离。关闭开关会释放推理会话并保留索引，重启后仍保持关闭。模型来自 [BAAI](https://huggingface.co/BAAI/bge-small-zh-v1.5)，采用 [Xenova 的 ONNX INT8 版本](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)。
 2. **记忆**中可搜索、新增和编辑条目，检查来源和修订。固定后优先选入，仍受预算限制。锁定后模型不能改写。删除记忆会移除该条正文和索引，保留原始聊天。清空聊天会保留记忆库。删除角色会一并清除两者。
 3. **整理历史**会使用本角色已保存的连接。先保存 API 设置，再选起止序号，点“预估本次整理”。核对角色、服务地址、批次数和预计输入量后再确认。确认后会分批发送选中的完整对话轮次和相关记忆，可能产生额外费用。可暂停，下次继续时跳过已完成的部分。安装、导入和建索引都不会自动整理旧聊天。
 4. **日常聊天**中，模型可随回复新增或修正记忆，无需逐条审批，也无需额外请求。模型可能遗漏或误记信息。请在记忆库中核对事实与角色印象，重要内容可手动修正并锁定。
 
 在 Windows 工作台的“预览”里，试着把“上次出门拍照时，备用电池忘在另一个包里了”存为记忆后，输入“又忘带给相机供电的东西了”。分别选择“关闭”“关键词”“混合”并生成预览，比较实际选入的正文和 Token。真实聊天后可在“记忆”页检查各轮检索和写入结果。关闭记忆的选项仅对本次预览生效。
+
+模型文件在本机占用约 23 MiB。升级时复用已校验的文件和兼容索引。准备期间或设备无法加载模型时仍可用关键词检索。若记忆库中的检索异常，可在“语义检索”页重建当前角色索引。加载失败时先点“重试内置模型”，也可手动选择“联网修复”或“导入 ZIP”。只有手动联网修复才会向 Hugging Face 或 ModelScope 请求模型文件。
 
 ## 阶段整理与印象修订
 
@@ -98,7 +100,7 @@ ChatWith v0.2.2 支持 Android 8.0 及以上和 Windows 10/11 x64。两端分别
 
 第二行仅在专用模拟器或测试设备运行。测试使用模拟响应。调试包位于 `app/build/outputs/apk/debug/app-debug.apk`，覆盖安装要求使用原签名。
 
-可选的本地推理测试使用独立模型包。Windows 将 `CW_MODEL` 指向模型 ZIP 的绝对路径，运行 `.\gradlew.bat :desktop:test --rerun-tasks`。Android 将同一文件放入测试设备的应用缓存并命名为 `cw020.zip`，以 `-e cwModel true` 运行 `ChatStoreTest`。
+双端构建直接使用仓库中的 `shared/model/ChatWith-BGE-small-zh-v1.5-int8.zip`，包内附带 MIT 许可和来源说明。Windows 的 `:desktop:test`、Android 的 `ChatStoreTest` 均直接读取随应用分发的资源，测试默认混合检索及关键词回退。无需另设模型路径。
 
 可选的在线下载验收使用临时目录。Windows 设置 `CW_DOWNLOAD=true` 后运行 `:desktop:test --tests "*onlineVectorInstall" --rerun-tasks`，Android 给测试运行器传 `-e cwDownload true`。这两项只下载向量模型。真实对话计费测试和历史结果见[记忆与回复验收](docs/memory-acceptance.md)。
 

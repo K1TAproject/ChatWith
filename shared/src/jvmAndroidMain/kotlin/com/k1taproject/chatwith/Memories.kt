@@ -122,6 +122,15 @@ class MemoryBook internal constructor(
         }
     }
 
+    suspend fun rebuildIndex() = withContext(Dispatchers.IO) {
+        load()
+        gate.withLock {
+            if (vectors?.state?.value?.ready == true) {
+                commit(data.value.filter { !it.deleted && it.active }.map { it.copy(vector = null, model = "") })
+            }
+        }
+    }
+
     private suspend fun indexMissing() {
         val runtime = vectors ?: return
         while (currentCoroutineContext().isActive && runtime.state.value.ready) {

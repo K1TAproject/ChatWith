@@ -3,10 +3,8 @@ package com.k1taproject.chatwith
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
-import java.io.File
 
-// Use an external model ZIP so test APKs and source control never carry model weights.
-suspend fun checkSemanticTrial(engine: ChatEngine, vectors: LocalVectors, zip: File): String {
+suspend fun checkSemanticTrial(engine: ChatEngine, vectors: LocalVectors): String {
     val pairs = listOf(
         "上次出门拍照时，备用电池忘在另一个包里了" to "又忘带给相机供电的东西了",
         "工作日早上不喝咖啡，通常泡一杯茶" to "我平日早餐喜欢喝什么饮料",
@@ -24,7 +22,6 @@ suspend fun checkSemanticTrial(engine: ChatEngine, vectors: LocalVectors, zip: F
     assertTrue(engine.preview("相机电池", RecallMode.OFF).recall!!.selected.isEmpty())
     assertTrue(engine.preview("相机电池", RecallMode.WORDS).recall!!.selected.isNotEmpty())
     val started = System.nanoTime()
-    vectors.install(zip = { zip.inputStream() })
     val result = withTimeout(60000) { vectors.state.first { !it.working } }
     assertTrue(result.label, result.ready)
     val loaded = System.nanoTime()
@@ -34,6 +31,7 @@ suspend fun checkSemanticTrial(engine: ChatEngine, vectors: LocalVectors, zip: F
     var top = 0
     val ms = pairs.mapIndexed { i, (_, query) ->
         val view = engine.preview(query).recall!!
+        assertEquals(RecallMode.HYBRID.label, view.mode)
         if (view.selected.firstOrNull()?.startsWith("#${i+1} ") == true) top++
         if (i == 0) assertTrue(view.toString(), view.selected.firstOrNull()?.startsWith("#1 ") == true)
         view.elapsed
@@ -43,8 +41,14 @@ suspend fun checkSemanticTrial(engine: ChatEngine, vectors: LocalVectors, zip: F
     assertTrue(engine.traces?.rounds?.value.isNullOrEmpty())
     assertEquals(before, book.items.value)
     assertTrue(book.messages().isEmpty())
-    vectors.remove()
+    book.rebuildIndex()
+    withTimeout(30000) { book.items.first { rows -> rows.all { !book.needsIndex(it) } } }
+    assertEquals(before.map { it.history }, book.items.value.map { it.history })
+    vectors.enable(false)
     assertTrue(engine.preview("备用电池").recall!!.mode.contains("关键词"))
     assertEquals(10, book.items.value.size)
+    vectors.enable(true)
+    assertTrue(withTimeout(30000) { vectors.state.first { !it.working } }.ready)
+    assertEquals(RecallMode.HYBRID.label, engine.preview("备用电池").recall!!.mode)
     return "top=$top/10 installMs=${(loaded-started)/1000000} index10Ms=${(indexed-loaded)/1000000} medianMs=${ms.sorted()[5]}"
 }

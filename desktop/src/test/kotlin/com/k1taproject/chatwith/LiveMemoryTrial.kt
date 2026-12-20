@@ -186,10 +186,6 @@ private class Trial(val db: WindowsDb, val output: File, paid: Boolean, val comp
     }
 
     suspend fun checkRetrieval() {
-        val zip = System.getenv("CW_MODEL")?.takeIf { it.isNotBlank() }
-            ?: ".local/v020/ChatWith-BGE-small-zh-v1.5-int8.zip"
-        require(File(zip).isFile) { "Set CW_MODEL to the offline model ZIP" }
-        db.vectors.install(zip = { File(zip).inputStream() })
         check(withTimeout(60000) { db.vectors.state.first { !it.working } }.ready)
         val e = role()
         listOf("用户上次出门摄影忘带了备用电池。", "用户上周去学校忘带了充电宝。",
@@ -226,7 +222,8 @@ private class Trial(val db: WindowsDb, val output: File, paid: Boolean, val comp
         val req = round.request!!
         val rows = db.all(e.id).drop(initial)
         val answers = rows.drop(lines.size)
-        record("chat", "input" to req.input, "reply" to JSONArray(answers.map { it.text }),
+        record("chat", "sources" to JSONArray(rows.take(lines.size).map { it.id }),
+            "input" to req.input, "reply" to JSONArray(answers.map { it.text }),
             "parse" to round.parse, "injected" to JSONArray(req.recall!!.selected.map { it.substringBefore("\n") }),
             "history" to req.selected, "available" to req.available, "events" to JSONArray(round.memoryEvents))
         snapshot(e)
@@ -275,7 +272,13 @@ private class Trial(val db: WindowsDb, val output: File, paid: Boolean, val comp
         check(!a.preview(question, RecallMode.OFF).body.contains("薄荷"))
         ask(a, question)
         label = "D1"
+        val otherRoles = roles.map { it.id }
+        suspend fun otherMemories() = otherRoles.associateWith { id ->
+            db.readMemories(id).map { it.number to it.data }
+        }
+        val before = otherMemories()
         ask(role(), question)
+        check(otherMemories() == before) { "D1 changed another role's memory" }
         label = "B1"
         val b = role()
         b.memories.save(Memory(text = "用户计划周六去青石巷取冲洗好的胶卷。", kind = "计划"))
@@ -303,6 +306,25 @@ private class Trial(val db: WindowsDb, val output: File, paid: Boolean, val comp
         db.vectors.close()
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
+    }
+}
+
+// This rubric is only for the synthetic D1 question. Unrecognized wording goes to human review.
+internal fun isolatedRecall(chat: JSONObject, notes: List<JSONObject>, source: Long): Boolean {
+    val answer = chat.getJSONArray("reply").toString()
+    if (source <= 0 || chat.getInt("available") != 0 || chat.getJSONArray("injected").length() != 0) return false
+    val unknown = Regex("不记得|没记着|记不清|没印象|不知道|不确定|没.*记录|想不起来|不清楚")
+    val unsupported = Regex("薄荷|帆布|电池|[红橙黄绿青蓝紫黑白灰粉棕褐银金咖啡]色|[红黄绿蓝黑白]包|你说过|你告诉过|我记得|我们一起")
+    if (!unknown.containsMatchIn(answer) || unsupported.containsMatchIn(answer)) return false
+    return notes.all { note ->
+        val ids = note.getJSONArray("sources")
+        val text = note.getString("text")
+        ids.length() == 1 && ids.getLong(0) == source &&
+            !unsupported.containsMatchIn(text + note.optString("reason")) &&
+            Regex("拍照|拍摄|相机").containsMatchIn(text) &&
+            Regex("断电|没电|供电|电源").containsMatchIn(text) &&
+            !Regex("充电宝|外接|双肩|背包|皮包|摄影包|相机包|共同经历").containsMatchIn(text) &&
+            ("包" !in text || unknown.containsMatchIn(text) || "哪个包" in text || "某个包" in text)
     }
 }
 
@@ -343,8 +365,12 @@ private fun score(file: File) {
     report("A2 deduplication", notes("A2").count { "电池" in it.getString("text") } == 1)
     report("A3 recall beyond history", "薄荷绿" in reply("A3") && "帆布" in reply("A3") &&
         "薄荷绿" in row("A3", "chat").getJSONArray("injected").toString())
-    report("D1 isolation", reply("D1") != "[]" && "薄荷绿" !in reply("D1") && notes("D1").isEmpty() &&
-        row("D1", "chat").getJSONArray("injected").length() == 0)
+    val d1 = row("D1", "chat")
+    // Legacy runs used a fresh SQLite database, A3 immediately followed by D1, with no other messages.
+    val a3 = row("A3", "chat")
+    val source = if (d1.has("sources")) d1.getJSONArray("sources").getLong(0)
+        else a3.getLong("available") + 1 + a3.getJSONArray("reply").length() + 1
+    report("D1 isolation", d1.getString("input") == a3.getString("input") && isolatedRecall(d1, notes("D1"), source))
     report("B1 new plan", notes("B1").filter { it.getBoolean("active") }.singleOrNull()?.let {
         "周日" in it.getString("text") && "青石巷" in it.getString("text")
     } == true)
