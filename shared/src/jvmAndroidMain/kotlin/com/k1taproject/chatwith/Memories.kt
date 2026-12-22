@@ -8,12 +8,16 @@ import kotlinx.coroutines.sync.withLock
 
 val memoryKinds = listOf("事实", "经历", "偏好", "计划", "印象", "独立经历")
 
+// Nullable on old rows. Exact excerpts are checked against the source, never copied into metadata.
+data class Proof(val subject: String, val type: String, val confirmed: Boolean,
+    val related: List<Long> = emptyList(), val similar: List<Long> = emptyList())
+
 data class Revision(
     val op: String, val before: String?, val after: String, val reason: String,
     val sources: List<Long>, val related: Map<Long, Int>, val version: Int,
     val active: Boolean, val eventDate: String, val kind: String, val importance: Int,
     val tags: String, val people: String, val pinned: Boolean, val locked: Boolean,
-    val at: Long = System.currentTimeMillis()
+    val at: Long = System.currentTimeMillis(), val proof: Proof? = null
 )
 
 data class Memory(
@@ -23,14 +27,15 @@ data class Memory(
     val active: Boolean = true, val sources: List<Long> = emptyList(),
     val created: Long = System.currentTimeMillis(), val revision: Int = 0,
     val changes: List<String> = emptyList(), val mentioned: Long = 0,
-    val history: List<Revision> = emptyList(), val model: String = "", @Transient val vector: ByteArray? = null
+    val history: List<Revision> = emptyList(), val model: String = "", @Transient val vector: ByteArray? = null,
+    val proof: Proof? = null
 ) {
     val deleted get() = text.isEmpty()
     internal fun revised(reason: String, previous: Memory? = null, op: String = "MANUAL",
         evidence: List<Long> = emptyList(), related: Map<Long, Int> = emptyMap()): Memory {
         val changed = previous != null && previous.text != text
         val entry = Revision(op, previous?.text, text, reason, evidence, related, revision + 1, active, date,
-            kind, importance, tags, people, pinned, locked)
+            kind, importance, tags, people, pinned, locked, proof = proof)
         return copy(revision = revision + 1, history = history + entry,
             vector = if (changed) null else vector, model = if (changed) "" else model)
     }
@@ -79,8 +84,10 @@ class MemoryBook internal constructor(
             vectors.state.collectLatest { state ->
                 if (state.ready) {
                     runCatching { load() }
-                    data.map { list -> list.any { needsIndex(it) } }.distinctUntilChanged().collect {
-                        if (it) indexMissing()
+                    // An edit can arrive before the collector observes the fully indexed snapshot.
+                    // Two different pending revisions must not collapse into a single boolean.
+                    data.collect { rows ->
+                        if (rows.any(::needsIndex)) indexMissing()
                     }
                 }
             }
@@ -163,7 +170,7 @@ class MemoryBook internal constructor(
                 delete -> Memory(id = m.id, sources = m.sources, active = false, revision = m.revision + 1)
                 old == null -> m.copy(id = (data.value.lastOrNull()?.id ?: 0) + 1, text = m.text.trim()).revised("手动新增")
                 else -> m.copy(text = m.text.trim(), vector = old.vector, model = old.model,
-                    mentioned = old.mentioned).revised("手动修改", old)
+                    mentioned = old.mentioned, proof = if (old.text != m.text.trim()) null else old.proof).revised("手动修改", old)
             }
             commit(listOf(updated))
             manualVersion++

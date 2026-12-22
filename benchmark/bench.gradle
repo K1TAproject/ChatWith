@@ -1,0 +1,11 @@
+gradle.projectsEvaluated {
+ def d=gradle.rootProject.project(":desktop")
+ d.tasks.register("benchCp") {
+   dependsOn(d.tasks.testClasses, ":shared:jvmTestClasses")
+   doLast {
+     def dir = new File(d.rootDir, ".local/bench025")
+     dir.mkdirs()
+     new File(dir, "cp").text = d.sourceSets.test.runtimeClasspath.asPath
+   }
+ }
+}

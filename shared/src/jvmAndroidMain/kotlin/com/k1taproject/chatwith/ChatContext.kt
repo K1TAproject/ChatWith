@@ -45,6 +45,7 @@ class ChatContext(private val profile: Profile, private val input: String?, priv
         appendLine("你是 ${profile.name}。角色设定：${profile.persona}")
         if (profile.memory.isNotBlank()) appendLine("用户提供的记忆，仅在相关时使用：${profile.memory}")
         appendLine(MEMORY_RULE)
+        appendLine("用 evidence 数组标明依据，示例 [{\"message\":1,\"quote\":\"原文片段\"}]，message 为本轮用户消息按行从1起的序号。未确认仅作线索，相关时可自然询问，勿反复追问。实际引用已提供记忆时可返回 usedMemories 编号数组。")
         appendLine("没有记忆操作时 memories 填 []。仅依据本轮用户原话时 bubble 为 0；来自你回复的经历必须填对应气泡序号（从 1 起），未说过的事不记录。")
     }
     private val current = memoryBlock + "【应用信息】用户当地时间：${now.withNano(0)}\n" +

@@ -17,7 +17,7 @@ data class StageTrace(val reason: String, val range: String, val context: String
 private fun messageJson(m: Message) = JSONObject().put("source", m.id).put("role", m.role)
     .put("date", localDay(m.time).toString()).put("text", m.text)
 
-private fun instruction(p: Profile) = """整理聊天，只返回 JSON 对象 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清误解时用 UPDATE 修订原印象，text 只写当前理解，旧判断放 reason，保留真实事件。例 {"op":"UPDATE","id":2,"version":1,"text":"他可能更喜欢小范围活动","reason":"用户澄清","sources":[7]}。仅当用户明确自述且尚未记录时，另用 CREATE 保存偏好，引用用户原话的来源。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。
+private fun instruction(p: Profile) = """整理聊天，只返回 JSON 对象 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。可选 evidence 的 message 也用真实来源编号，quote 必须是对应原文。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清误解时用 UPDATE 修订原印象，text 只写当前理解，旧判断放 reason，保留真实事件。例 {"op":"UPDATE","id":2,"version":1,"text":"他可能更喜欢小范围活动","reason":"用户澄清","sources":[7]}。仅当用户明确自述且尚未记录时，另用 CREATE 保存偏好，引用用户原话的来源。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。逐条对照原话复核即时记忆，纠正主体、猜测和过度推断，必要时降为未确认或失效；疑似重复项核对含义后才可合并。
 $MEMORY_RULE
 角色：${p.name}。${p.persona}"""
 
@@ -30,6 +30,8 @@ private fun payload(p: Profile, input: List<Message>, background: List<Message>,
                 put(JSONObject().put("id", n.id).put("version", n.revision).put("kind", n.kind).put("text", n.text)
                     .put("date", n.date).put("people", n.people).put("active", n.active).put("locked", n.locked)
                     .put("sources", JSONArray(n.sources.takeLast(12)))
+                    .put("证据性质", n.proof?.type).put("主体", n.proof?.subject).put("已确认", n.proof?.confirmed)
+                    .put("疑似重复", n.proof?.similar?.filter { id -> refs.any { it.id == id } }?.let { JSONArray(it) })
                     .put("同源", JSONArray(n.sources.intersect(input.map { it.id }.toSet()).toList())))
             }
         }).toString()
@@ -49,7 +51,9 @@ internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): S
     val recall = recall(query, "", RecallMode.HYBRID, 1500, key, stage = true)
     val targets = ledger.value.conflicts.filter { it.source in ids }.map { it.target }.toSet()
     val disputed = items.value.filter { it.id in targets && !it.deleted && it.active && !it.locked }
-    val candidates = (disputed + direct + recall.picked).distinctBy { it.id }
+    val linked = direct.flatMap { it.proof?.similar.orEmpty() }.toSet()
+    val candidates = (disputed + direct + items.value.filter { it.active && !it.deleted && it.id in linked } +
+        recall.picked).distinctBy { it.id }
     val refs = mutableListOf<Memory>()
     val reasons = mutableListOf<String>()
     val base = baseEstimate(p, input)
@@ -59,7 +63,7 @@ internal fun MemoryBook.stageRequest(p: Profile, window: Window, key: String): S
             payload(p, input, emptyList(), refs + n).second > minOf(p.budget, base + 1500) -> "预算不足"
             else -> {
                 refs.add(n)
-                when (n) { in disputed -> "待修订目标"; in direct -> "来源直接关联"; else -> "话题相关" }
+                when (n) { in disputed -> "待修订目标"; in direct -> "来源直接关联"; else -> if (n.id in linked) "疑似重复" else "话题相关" }
             }
         }
         reasons.add("#${n.id} v${n.revision} · $reason")

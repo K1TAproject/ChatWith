@@ -11,14 +11,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // Keep emphatic punctuation together. A quoted passage is one unit even across lines.
-private val breaks = Regex("""“[^”]*”|"[^"]*"|[，,。；;：:\r\n]+|[！？!?…]+|\.{2,}|(?<![a-zA-Z0-9])\.|\.(?![a-zA-Z0-9])""")
+private val breaks = Regex("""“[^”]*”|"[^"]*"|(?i:https?://)[a-zA-Z0-9._~:/?#@!$&'()*+,=%-]+|\d{1,2}[:：]\d{2}(?:[:：]\d{2})?|\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|[，,。；;：:\r\n]+|[！？!?…]+|\.{2,}|(?<![a-zA-Z0-9])\.|\.(?![a-zA-Z0-9])""")
 private val periods = Regex("""。|(?<![.a-zA-Z0-9])\.(?!\.)|(?<!\.)\.(?![.a-zA-Z0-9])""")
 
 internal fun replyBubbles(text: String): List<String> = buildList {
     var start = 0
     for (match in breaks.findAll(text)) {
         val mark = match.value.first()
-        if (mark == '“' || mark == '"') continue
+        if (mark.isDigit() || mark in "hH" || mark == '“' || mark == '"') continue
         val end = match.range.last + 1
         val keep = mark in "！？!?…" || (mark == '.' && match.value.length > 1)
         val part = text.substring(start, if (keep) end else match.range.first).replace(periods, "").trim()
@@ -27,6 +27,14 @@ internal fun replyBubbles(text: String): List<String> = buildList {
     }
     val tail = text.substring(start).replace(periods, "").trim()
     if (tail.isNotEmpty()) add(tail)
+    // Join tiny clauses in a long explanation, without crossing original delivery boundaries.
+    if (size > 6 && text.length >= 60) {
+        for (i in lastIndex downTo 1) {
+            if (this[i - 1].length <= 3 && this[i - 1].last() !in "？！?!…" && this[i].length < 30) {
+                this[i - 1] = this[i - 1] + "，" + removeAt(i)
+            }
+        }
+    }
 }
 
 open class ChatEngine(private val dao: History, private val settings: RoleSettings, private val api: ChatApi,
@@ -141,6 +149,8 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
             capture?.sent(ready.view(key))
             val answer = api.reply(profile, key, ready.history, ready.context, capture)
             val ops = operations(answer.memoryResponse, key) { capture?.memories(listOf(it)) }
+            val used = usedIds(answer.memoryResponse, ready.recall.picked)
+            val sentText = StringBuilder()
             if (ops.isNotEmpty()) capture?.memories(listOf("模型返回 ${ops.size} 项 · 按气泡送达确认"))
             // Commit a model bubble's memory only after all of its visible parts arrive.
             val messages = mutableListOf<String>()
@@ -149,7 +159,10 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
                 if (messages.addAll(replyBubbles(text))) completed[messages.lastIndex] = original + 1
             }
             if (messages.isEmpty()) throw ChatError("没有收到可显示的回复")
-            val delays = messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
+            val rawDelays = messages.mapIndexed { i, text -> typingDelay(text, if (i == 0) answer.latencyMs else 0) }
+            val total = rawDelays.drop(1).sum()
+            val delays = if (messages.size <= 6 || total <= 12_000L) rawDelays
+                else rawDelays.mapIndexed { i, delay -> if (i == 0) delay else maxOf(300L, delay * 12_000 / total) }
             capture?.enqueue(answer, messages.mapIndexed { i, text -> Bubble(text.redact(key), delays[i]) })
             for ((index, text) in messages.withIndex()) {
                 val first = index == 0
@@ -164,13 +177,14 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
                         detail = answer.detail.takeIf { first }, tokens = answer.tokens.takeIf { first },
                         latencyMs = answer.latencyMs.takeIf { first })
                     lastId = dao.insert(listOf(message)).single()
+                    sentText.append(text)
                     memories.automatic.wake()
                     capture?.step(index, "已送达")
                     val due = ops.filter { it.bubble == completed[index] || (first && it.bubble == 0) }
                     if (due.isNotEmpty() || ready.recall.picked.isNotEmpty()) {
                         try {
                             val changes = memories.prepare(due, ready.recall.picked, pending, false,
-                                message.copy(id = lastId!!), manual)
+                                message.copy(id = lastId!!), manual, sentText.toString(), used)
                             memories.commit(changes.rows)
                             capture?.memories(changes.events.map { it.redact(key) })
                         } catch (e: CancellationException) { throw e }

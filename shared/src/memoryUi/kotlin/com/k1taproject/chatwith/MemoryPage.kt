@@ -179,11 +179,17 @@ private fun MemoryDetail(book: MemoryBook, m: Memory, change: (Memory) -> Unit, 
         if (m.id != 0L) {
             Text("来源与修订", fontWeight = FontWeight.SemiBold)
             Detail("记录于 ${day(m.created)}  ·  第 ${m.revision} 版")
+            m.proof?.let { proof ->
+                Detail("${proof.subject} · ${proof.type} · " + if (proof.confirmed) "有明确依据" else "未确认")
+                if (proof.related.isNotEmpty()) Detail("依据记忆  " + proof.related.joinToString { "#$it" })
+                if (proof.similar.isNotEmpty()) Detail("疑似重复  " + proof.similar.joinToString { "#$it" })
+            }
             sources.forEach { Detail("#${it.id}  " + (if (it.role == "user") "我" else "角色") + "  ·  " + it.text) }
             if (sources.size < m.sources.size) Detail("部分来源聊天已清空，原文不可用")
             m.history.asReversed().forEach { entry ->
                 HorizontalDivider()
                 Detail("v${entry.version} · ${entry.op} · ${entry.kind} · ${stamp(entry.at)}")
+                entry.proof?.let { Detail("${it.subject} · ${it.type}" + if (it.confirmed) "" else " · 未确认") }
                 Text(entry.reason, fontSize = 14.sp)
                 if (entry.before != null && entry.before != entry.after) Detail("原先  ${entry.before}")
                 Detail((if (entry.active) "修订后  " else "失效  ") + entry.after)
