@@ -1,0 +1,70 @@
+        var prev=indexed().last()
+        repeat(100){i->
+            val mark=now()
+            val body="第"+i+"版 北山图册换到"+(if(i%2==0)"宿舍楼下" else "攀岩馆")
+            val pos=prev.id.toInt()-1
+            book.save(prev.copy(text=body))
+            prev=withTimeout(15000){book.items.first{!book.needsIndex(it[pos])}}[pos]
+            val took=elapsed(mark)
+            book.save(Memory(text=body))
+            val comparison=indexed().last()
+            emit(n,"rapid",took,prev.text==body && prev.vector!!.contentEquals(comparison.vector),rss())
+            book.save(comparison,delete=true)
+        }
+        book.save(Memory(text="立即撤销这一条"))
+        book.save(book.items.value.last(),delete=true)
+        delay(120)
+        emit(n,"deleted",book.items.value.last().deleted,book.items.value.last().vector==null)
+        val other=ChatEngine(db,Synthetic(2),mock,vectors=vectors)
+        repeat(10){
+            val clean=other.preview("示波器").recall!!.selected.isEmpty()
+            val active=engine.preview("示波器").recall!!.selected.isNotEmpty()
+            emit(n,"switch",clean,active)
+        }
+        other.memories.stop()
+        val begin=now()
+        engine.appendUser("第一句")
+        coroutineScope {
+            val pending=launch {runCatching{engine.reply()}}
+            delay(30)
+            engine.timing.edited(true)
+            delay(120)
+            engine.appendUser("我插一句")
+            pending.join()
+            engine.timing.edited(false)
+            emit(n,"cancel",elapsed(begin),db.recent().first().text)
+        }
+        // race start
+        for(action in listOf("edit","lock","delete")){
+            val source="测试本次"+action+"整理冲突"
+            book.save(Memory(text=source))
+            val row=indexed().last()
+            val wait=java.util.concurrent.CountDownLatch(1)
+            val release=java.util.concurrent.CountDownLatch(1)
+            val racing=ChatApi(OkHttpClient.Builder().addInterceptor{c->
+                val req=okio.Buffer().also{c.request().body!!.writeTo(it)}.readUtf8()
+                val content=if("本批新增" in req){
+                    wait.countDown();release.await(20,java.util.concurrent.TimeUnit.SECONDS)
+                    val payload=JSONObject(JSONObject(req).getJSONArray("messages").getJSONObject(1).getString("content"))
+                    val ref=payload.getJSONArray("本批新增").getJSONObject(0).getLong("source")
+                    JSONObject(mapOf("memories" to listOf(mapOf("op" to "UPDATE","text" to "过期覆盖","id" to row.id,"version" to row.revision,"sources" to listOf(ref))))).toString()
+                }else "好"
+                val wire=JSONObject(mapOf("choices" to listOf(mapOf("message" to mapOf("content" to content))))).toString()
+                Response.Builder().request(c.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(wire.toResponseBody()).build()
+            }.build())
+            val temp=ChatEngine(db,Synthetic(),racing)
+            val mem=temp.memories
+            mem.load()
+            val key=db.insert(listOf(Message(role="user",text=source),Message(role="assistant",text="嗯",latencyMs=100))).first()
+            val job=mem.archive.start(mem.archive.plan(key,key+1))!!
+            val began=withContext(Dispatchers.IO){wait.await(10,java.util.concurrent.TimeUnit.SECONDS)}
+            val t0=now()
+            temp.appendUser("继续聊")
+            temp.reply()
+            val chatTime=elapsed(t0)
+            mem.save(row.copy(locked=action=="lock",text=if(action=="edit")"人工修改" else source),action=="delete")
+            release.countDown();job.join()
+            val final=mem.items.value.first{it.id==row.id}
+            emit(n,"race",action,began,chatTime,final.text!="过期覆盖",mem.archive.state.value.text)
+            mem.stop()
+        }

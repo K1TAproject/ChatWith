@@ -140,7 +140,8 @@ class Automatic internal constructor(private val book: MemoryBook) {
             val ledger = book.ledger.value
             val old = if (receipt == null) ledger else settle(ledger, receipt, "未完成")
             val reason = (error as? ChatError)?.message ?: "整理失败"
-            val transient = listOf("网络", "连接服务", "超时", "无法解析接口域名", "限流", "HTTP 5", "用户已修改")
+            val transient = listOf("网络", "连接服务", "超时", "无法解析接口域名", "限流", "HTTP 5", "用户已修改",
+                "整理正文不完整", "合并缺少完整正文")
                 .any { reason.contains(it) }
             val now = clock().toInstant().toEpochMilli()
             val wait = if (transient) now + 30 * MINUTE else 0L

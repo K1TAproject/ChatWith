@@ -64,4 +64,48 @@ class ReliabilityTest {
         assertEquals(listOf("早上08:30:25", "票价1,299.50元", "看https://a.test/x?a=1&b=2", "好的！"),
             replyBubbles("早上08:30:25，票价1,299.50元。看https://a.test/x?a=1&b=2，好的！"))
     }
+
+    @Test fun quotedClaimsAndCorrectionsRemainDistinct() {
+        fun confirm(source: String, text: String) =
+            op(text).provenance(listOf(user(source)), "事实", emptyList()).confirmed
+        assertFalse(confirm("邻居报名了帆船课", "我报名了帆船课"))
+        assertFalse(confirm("教练说我有空再学", "我有空再学"))
+        assertFalse(confirm("本来想买表", "我买表"))
+        assertFalse(confirm("比赛是周一，说错了是周二", "比赛是周一"))
+        assertTrue(confirm("最近没什么时间练琴", "最近没什么时间练琴"))
+        assertTrue(confirm("我喜欢编织，你呢？", "用户喜欢编织"))
+        assertFalse(confirm("我去过南岛", "我去过南岛3次"))
+        assertTrue(confirm("开玩笑的，我其实没报名", "我没报名"))
+    }
+
+    @Test fun discussionDoesNotStrengthenAnUnrelatedClaim() {
+        val old = Memory(text = "用户精通滑雪", sources = listOf(1))
+        assertFalse(op(old.text).supports(old, listOf(user("今天我刚看了滑雪比赛"))))
+        assertFalse(op(old.text).supports(old, listOf(user("我精通滑雪").copy(id = 1))))
+        assertTrue(op(old.text).supports(old, listOf(user("我精通滑雪"))))
+    }
+
+    @Test fun doNotDropConditionsOrRecoverManuallyReplacedText() {
+        val item = Memory(text = "雨天只在室内训练").revised("记录")
+        assertFalse(item.retainedBy(Memory(text = "在室内训练")))
+        assertTrue(Memory(text = "我的爱好包括长跑").retainedBy(Memory(text = "我喜欢长跑")))
+        assertTrue(item.retainedBy(Memory(text = "雨天只在室内训练，天气好去操场")))
+        assertNull(item.copy(text = "人工改写").revised("编辑", item).priorRevision())
+    }
+
+    @Test fun preferenceTransitionRequiresTheSameScopeAndExplicitComparison() {
+        val old = Memory(text = "我喜欢写作")
+        val next = Memory(text = "我最近更偏爱登山")
+        val said = listOf(user(next.text))
+        assertTrue(old.preferenceChange(next, said))
+        assertFalse(old.preferenceChange(next.copy(people = "朋友"), said))
+        assertFalse(old.copy(text = "在家我喜欢写作").preferenceChange(next, said))
+        assertFalse(old.preferenceChange(next, listOf(user("我喜欢登山"))))
+    }
+
+    @Test fun shortTopicAndExplicitSwitch() {
+        assertTrue(needsTopic("后来在哪上班"))
+        assertFalse(needsTopic("换个话题，他呢"))
+        assertFalse(needsTopic("早安"))
+    }
 }

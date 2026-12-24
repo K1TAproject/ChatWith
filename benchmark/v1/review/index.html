@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none';form-action 'none'">
+<title>ChatWith · 对话复核</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5f1;color:#1a2928;margin:0;font:15px/1.68 "Microsoft YaHei UI",sans-serif}header,main{max-width:1480px;margin:auto;padding:18px 30px}
+header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{border-bottom:1px solid #d7dfdc}header strong{font-size:19px;letter-spacing:.3px}header b{color:#24735e}small,.sub{color:#576962;font-size:13px}main{display:grid;grid-template-columns:255px minmax(0,1fr) 290px;gap:24px}aside{position:sticky;top:16px;height:calc(100vh - 118px);overflow:auto}article,section,details{border:1px solid #dfe4de;background:white;border-radius:13px;padding:18px;margin-bottom:12px;min-width:0}section{margin:0}h2{font-size:20px;line-height:1.6;margin:10px 0}h3{font-size:15px;margin:0 0 10px}button,input,select,textarea{font:inherit;font-size:14px;color:inherit;border:1px solid #d0d9d2;border-radius:9px;background:white;max-width:100%;padding:8px 11px}button,summary,select{cursor:pointer}button:hover,button.on{background:#deeee5;color:#114c3a}button.go{background:#175848;color:white;border-color:#175848}input:not([type=checkbox]),select,textarea{width:100%;margin-bottom:9px}label{display:block;font-size:13px;margin:8px 0 4px}#list button{display:block;width:100%;text-align:left;margin:4px 0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border:0}#list button:not(.on){background:transparent}#list button:hover{box-shadow:inset 0 0 0 1px #8ab8a8}pre,.line{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:5px 0}pre{font-size:14px;max-height:400px;overflow:auto;background:#f7f8f6;border-radius:6px;padding:10px}summary{font-weight:600}details{padding:12px 16px}
+.line{padding:9px 13px;border-radius:12px;background:#f0f2ef;max-width:90%;width:fit-content}.you{background:#dceee6;margin-left:auto}#msg{color:#136149}#grade{background:#fff8e8}progress{width:100%;accent-color:#236752}textarea{resize:vertical}#title{overflow-wrap:anywhere} @media(max-width:1050px){main{grid-template-columns:205px minmax(0,1fr);gap:14px}aside:last-child{grid-column:2;height:auto;position:static}}@media(max-width:710px){main{display:block;padding:12px}aside{height:auto;position:static}#list{max-height:120px;overflow:auto}header{padding:14px}aside{margin-bottom:12px}}
+</style></head><body>
+<header><strong>ChatWith <b> / </b> 对话复核</strong><small style="margin-right:auto">Benchmark 1.0　仅保存在本机</small>
+<label><input id="show" type="checkbox"> 揭示编号、策略及原评</label>
+<button id="import">导入复核</button><input hidden type="file" id="file" accept=".json"><button id="export" class="go">导出 JSON</button></header>
+<main><aside><div id="progress"></div><progress id="bar"></progress>
+<input id="search" type="search" placeholder="搜索题面或回答" aria-label="搜索"><select id="type" aria-label="数据来源"><option value="">全部样本</option></select>
+<select id="state" aria-label="进度"><option value="">全部进度</option><option>只看待裁决</option><option>争议与异常</option><option>未完成</option><option>已完成</option></select>
+<select id="tag" aria-label="归因"><option value="">全部原因</option></select>
+<small id="count"></small><div id="list"></div></aside>
+<div id="center"></div>
+<aside><section id="editor"><div class="row"><button id="prev">上一条</button><button id="next">下一条</button></div>
+<h2>独立判断</h2><small>先看当时可见的信息，再核对记忆与写入。题面可只评标注，交流选不适用。</small>
+<label for="memory">记忆、证据或标注正确性</label><select id="memory"></select>
+<label for="natural">对话自然性</label><select id="natural"></select>
+<label for="note">依据与异议</label><textarea id="note" rows="5" placeholder="哪些细节有依据？有没有把猜测当成了事实？"></textarea>
+<button class="go" id="advance">下一条未完成</button><p class="sub" id="msg" role="status"></p><small>切换样本自动保留。浏览器对本地文件的存储策略不一，请定期导出备份。导入遇到冲突会停止。</small></section></aside></main>
+<script src="data.js"></script><script src="app.js"></script></body></html>

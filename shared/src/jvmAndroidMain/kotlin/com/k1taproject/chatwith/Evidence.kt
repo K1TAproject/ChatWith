@@ -3,20 +3,61 @@ package com.k1taproject.chatwith
 internal data class Citation(val message: Long, val quote: String)
 internal val evidenceTypes = setOf("明确陈述", "实际经历", "主观判断", "假设", "不确定", "提问", "转述", "虚构")
 
-private val fictional = Regex("梦见|梦到|梦里|剧本里|小说里|故事里的|开玩笑|说着玩")
-private val hypothetical = Regex("如果|假如|要是|假设|万一|倘若")
+private val fictional = Regex("梦见|梦到|梦里|剧本|小说里|故事里|开玩笑|说着玩|扮演")
+private val hypothetical = Regex("如果|假如|要是|假设|万一|倘若|假使")
 private val unsure = Regex("不确定|记不清|可能|好像|似乎|听说|大概|没说过|从来没说|不代表|未确认|也许|呵呵")
-private val asks = Regex("是不是|有没有|[吗么呢？?][。！!\\s]*$|你记得|还记得|什么|哪[个儿里种]|怎么|谁的")
+private val asks = Regex("是不是|有没有|[吗呢？?][。！!\\s]*$|你记得|还记得|(?<!没)什么|哪[个儿里种]|怎么|谁的|你猜")
+private val retract = Regex("说反了|说错了|打错了|看错了|弄错了|不对[，, ]*是|纠正一下|更正|其实是|撤回|改到|改成|改为")
+private val reported = Regex("(?:别人|有人|他|她|朋友|同事|家人|老师|教练|室友|邻居)(?:跟我|对我|给我|发消息|短信)?(?:说|写道|告诉我|发来)|[：:]\\s*[「“\"]")
+private val thirdPerson = Regex("^(?:我(?:的)?)?(朋友|家人|同事|同学|同桌|室友|邻居|老师|教练|爸爸?|妈妈?|父亲|母亲|哥哥?|姐姐?|弟弟?|妹妹?|表[哥姐弟妹]|他|她)")
+private val intention = Regex("打算|计划|希望|以后|准备|考虑|想要|想[去住买养开装]|等.+再")
+private val denials = Regex("从不|未曾|从未|没有|没(?!什么)|不是|不会|不再|不喜欢|不爱|并非|讨厌|拒绝")
+private val number = Regex("[0-9]+(?:[.:/-][0-9]+)*")
+private val hedge = Regex("猜测|未确认|不确定|也许|可能|似乎|尚不清楚|不代表")
 private val other = Regex("(?:我(?:的)?|用户(?:的)?)(朋友|同桌|同事|室友|弟弟|妹妹|姐姐|哥哥|爸爸|妈妈|表姐|表弟)(?:很|也|特别|最|一直|在|从|会|喜欢|住|去了|不|说|是|[，。]|$)")
 private val correction = Regex("(?:说的是|不对，是|打错了，是)(?:我|我的)?(弟弟|妹妹|姐姐|哥哥|朋友|同事|室友|我姐|我哥|姐|哥)")
 
 private fun nature(source: String): String = when {
+    source.contains("开玩笑") && source.substringAfter("开玩笑").contains(Regex("其实|实际|真的|事实上")) -> "明确陈述"
     fictional.containsMatchIn(source) -> "虚构"
     hypothetical.containsMatchIn(source) -> "假设"
-    unsure.containsMatchIn(source) -> "不确定"
+    unsure.containsMatchIn(source) || source.contains("才怪") || source.contains("不知道") -> "不确定"
     asks.containsMatchIn(source.trim()) -> "提问"
     else -> "明确陈述"
 }
+
+// A genuine citation proves a message exists. Also check whether it supports the proposed claim.
+// Use asymmetric overlap so an unrelated detail in a long source cannot by itself confirm a fact.
+private fun supported(claim: String, source: String): Boolean {
+    fun wording(s: String) = normalized(s).replace(Regex("此前|只是|已经|确实|实际|其实"), "")
+    val value = wording(claim)
+    val basis = wording(source)
+    if (value.isBlank()) return false
+    if (value == basis) return true
+    if (number.findAll(value).any { it.value !in number.findAll(basis).map { hit -> hit.value } }) return false
+    if (denials.containsMatchIn(value) != denials.containsMatchIn(basis)) {
+        val clauses = source.split('，', ',', '。', '；', ';')
+        return clauses.size > 1 && clauses.any { supported(claim, it) }
+    }
+    if (value.replace("了", "") in basis.replace("了", "") && value.length >= 2) return true
+    if (value in basis) return true
+    val parts = terms(value)
+    val matches = parts.filter { it in basis }
+    return matches.any { it.length > 1 } && matches.size * 2 >= parts.size
+}
+
+internal fun Operation.explicitCorrection(rows: List<Message>) = rows.any {
+    it.role == "user" && (retract.containsMatchIn(it.text) || denials.containsMatchIn(it.text) ||
+        (it.text.contains("仅") || it.text.contains("只在")) && supported(note.text, it.text))
+}
+
+internal fun Operation.supports(old: Memory, evidence: List<Message>): Boolean =
+    evidence.any { row ->
+        row.id !in old.sources && (row.role == "user" || old.kind == "独立经历") &&
+            nature(row.text) == "明确陈述" && !reported.containsMatchIn(row.text) &&
+            (supported(old.text, row.text) || old.kind == "印象" &&
+                terms(old.text).any { it.length > 1 && it in row.text })
+    }
 
 // Numbering is local to the merged user turn. Archive citations use real message IDs.
 internal fun Operation.evidence(rows: List<Message>, archive: Boolean, sent: Message?): List<Message> {
@@ -40,10 +81,11 @@ internal fun Operation.evidence(rows: List<Message>, archive: Boolean, sent: Mes
     }.distinctBy { it.id }
 }
 
-internal fun Operation.provenance(rows: List<Message>, kind: String, links: List<Long>): Proof {
+internal fun Operation.provenance(rows: List<Message>, kind: String, links: List<Long>, previous: Memory? = null): Proof {
     val texts = rows.filter { it.role == "user" }.map { it.text }
     val original = texts.joinToString("\n")
     val person = correction.find(original)?.groupValues?.get(1) ?: other.find(original)?.groupValues?.get(1)
+        ?: thirdPerson.find(original)?.groupValues?.get(1)
     val owner = when {
         kind == "独立经历" -> "角色"
         person != null && (person in note.text || subject.contains(person)) -> person
@@ -61,16 +103,33 @@ internal fun Operation.provenance(rows: List<Message>, kind: String, links: List
             (citations.any { it.quote == first } || normalized(note.text) == normalized(first))) "明确陈述"
         else full
     }.firstOrNull { it != "明确陈述" }
+    val claim = note.text
+    val valid = texts.any { source ->
+        val third = thirdPerson.find(source)
+        if (third != null && owner == "用户" && third.groupValues[1] !in claim &&
+            !source.substringAfter(third.value).contains(Regex("[，,。；;]我"))) return@any false
+        if (intention.containsMatchIn(source) && kind != "计划" && !intention.containsMatchIn(claim)) return@any false
+        val lastCorrection = retract.findAll(source).lastOrNull()
+        val basis = if (lastCorrection != null) source.substring(lastCorrection.range.last + 1) else source
+        supported(claim, basis) || (lastCorrection != null && basis.length >= 2 &&
+            terms(basis).any { it.length >= 2 && it in claim && it !in source.take(lastCorrection.range.first) } &&
+            (supported(claim, source) || previous != null && supported(claim, previous.text + "，" + basis)))
+    }
     val type = when {
         kind == "印象" -> "主观判断"
         kind == "独立经历" -> "实际经历"
         risk != null -> risk
+        hedge.containsMatchIn(claim) -> "不确定"
+        owner == "用户" && reported.containsMatchIn(original) -> "转述待核"
+        owner == "用户" && evidenceType == "转述" -> "转述待核"
+        claim.isNotBlank() && !valid && action != Action.MERGE -> "依据不足"
         evidenceType in evidenceTypes && evidenceType != "明确陈述" -> evidenceType
+        kind == "计划" -> "计划"
         owner !in listOf("用户","我","本人") -> "转述"
         kind == "经历" -> "实际经历"
         else -> "明确陈述"
     }
-    return Proof(owner, type, type in setOf("明确陈述", "实际经历", "转述"), links)
+    return Proof(owner, type, type in setOf("明确陈述", "实际经历", "转述", "计划"), links)
 }
 
 internal fun Operation.wrongOwner(rows: List<Message>, proof: Proof): Boolean {
@@ -91,12 +150,35 @@ internal fun Memory.sameClaim(other: Memory): Boolean {
 }
 
 private val like = Regex("(?:特别|非常|挺|很|比较)?(?:中意|喜爱|喜欢|爱好|偏爱|热爱)")
-private val prefix = Regex("^(?:用户|本人|我)(?:本人)?")
+private val prefix = Regex("^(?:用户|本人|我)(?:本人)?(?:明确(?:表示|说)自己|自述|表示|提到|说自己)?")
 private val companion = Regex("喜欢(?:跟|和|与)")
 private val spaces = Regex("""[\s，,。.!！]+""")
 private fun normalized(t: String): String = t.trim().lowercase().replace(prefix,"")
     .replace(like,"喜欢").replace(companion,"喜欢").replace("一起","")
     .replace("外出","出门").replace("拍照","摄影").replace(spaces,"")
+
+// Search discards common predicates. A comparative can still link two preferences
+// when the speaker explicitly switches and the model proposes a state transition.
+private val preference = Regex("^(?:现在|最近|如今|目前)?(?:只|更|最|改为|改成|开始|转而)?喜欢")
+internal fun Memory.preferenceChange(next: Memory, evidence: List<Message>): Boolean {
+    val current = preference.find(normalized(next.text)) ?: return false
+    if (current.value == "喜欢" || !preference.containsMatchIn(normalized(text))) return false
+    if (people != next.people || date != next.date || proof?.subject.orEmpty() != next.proof?.subject.orEmpty()) return false
+    return evidence.any { it.role == "user" && normalized(it.text).startsWith(current.value) && supported(next.text, it.text) }
+}
+
+// A merge has to preserve each participant, including restrictions absent from the result.
+// Ambiguous paraphrases can stay linked and be reconsidered in a later batch.
+internal fun Memory.retainedBy(result: Memory): Boolean {
+    fun comparable(text: String) = normalized(text).replace("拿", "取")
+        .removePrefix("的").replace("喜欢包括", "喜欢")
+    val before = comparable(text)
+    val after = comparable(result.text)
+    if (before.isBlank() || before !in after) return false
+    if (people.isNotBlank() && result.people != people && people !in result.text) return false
+    if (date.isNotBlank() && result.date != date && date !in result.text) return false
+    return proof?.confirmed != false || result.proof?.confirmed != true
+}
 
 // Only propose candidates. A high cosine alone never authorizes a merge.
 internal fun MemoryBook.suspects(candidate: Memory, notes: List<Memory>): List<Long> {

@@ -31,6 +31,9 @@ data class Memory(
     val proof: Proof? = null
 ) {
     val deleted get() = text.isEmpty()
+    internal fun priorRevision() = history.lastOrNull { it.before != null && it.before != it.after }
+        ?.takeIf { it.op == "UPDATE" || it.op == "MERGE" }
+
     internal fun revised(reason: String, previous: Memory? = null, op: String = "MANUAL",
         evidence: List<Long> = emptyList(), related: Map<Long, Int> = emptyMap()): Memory {
         val changed = previous != null && previous.text != text
@@ -113,7 +116,8 @@ class MemoryBook internal constructor(
 
     // Caller holds the role gate. Publish only after a committed transaction.
     internal suspend fun commit(notes: List<Memory>, ledger: Ledger? = null) {
-        check(scope.isActive)
+        // A role can close while the vector worker is waiting for the gate.
+        scope.ensureActive()
         val rows = notes.map { MemoryRow(it.id, gson.toJson(it), it.vector) }.toMutableList()
         if (ledger != null) rows.add(MemoryRow(0, gson.toJson(ledger), null))
         if (rows.isEmpty()) return

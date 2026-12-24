@@ -210,6 +210,7 @@ class Archive internal constructor(private val book: MemoryBook) {
             received = BatchReceipt(batch.first().id, batch.last().id, tokens, d.inputTokens, d.outputTokens,
                 response.latencyMs, d.offPeakYuan, 0, now.toInstant().toEpochMilli(), plan.automatic,
                 estimated = response.tokens == null && (d.inputTokens == null || d.outputTokens == null))
+            if (response.memoryResponse.isBlank()) throw ChatError("整理正文不完整，保留未完成批次")
             val ops = operations(response.memoryResponse, key, strict = true)
             return book.gate.withLock {
                 currentCoroutineContext().ensureActive()

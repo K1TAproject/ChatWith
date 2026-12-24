@@ -7,6 +7,17 @@ private val common = "什么 怎么 哪里 以前 那个 之前 上次 记得 �
 private val casual = Regex("""^(?:嗯+|哦+|哈+|早安|晚安|你好|早上好|下午好|晚上好|在吗|好吧|好的|换个话题|谢谢|再见)[啦呀啊吧呢哦嘛~～！!。，、？?\s]*$""")
 private val specific = Regex("记得|上次|以前|当时|原来|还记|哪|谁|什么|怎么|几[点月号天]|为啥|来着|后来|多少|啥|吗|[?？]")
 private val multiple = Regex("哪些|分别|还有什么|回顾|总结|所有|一共|对比|分别|还是|和.+都")
+private val questionPart = Regex("什么|怎么|哪|谁|啥|几|多[久少长远大重高]|[能要是有没有带去]不[能要是带去]|能否|是否|吗")
+private val joint = Regex(".{2,}(?:和|与|以及|还有|另外|及|跟|、).{2,}")
+private val transition = Regex("换个?话题|说回|不说.+了|另外问")
+private val exclude = Regex("(?:不是指|不是说|不是|别提|不算|除了)([^，。？！、,?\\s]{2,12})(?:[，,]|以外|之外)")
+
+internal fun needsTopic(input: String): Boolean {
+    val s = input.trim()
+    return s.length in 1..16 && !casual.matches(s) && !transition.containsMatchIn(s) &&
+        (s.startsWith("那") || s.startsWith("这") || s.any { it in "他她它" } ||
+            s.length <= 7 && (specific.containsMatchIn(s) || questionPart.containsMatchIn(s) || s.endsWith("呢")))
+}
 private val entities = Regex("""[,，、\s]+""")
 private val timeWords = Regex("""周[一二三四五六日天末]|星期[一二三四五六日天]|昨天|前天|明天|[0-9]+月[0-9]+日|工作日|小时候|在家|陌生人|熟人""")
 
@@ -21,7 +32,8 @@ internal fun terms(text: String): Set<String> = buildSet {
     }
 }
 
-internal val pastQuestion = Regex("以前|当时|原来|过去|原先|曾经|最初|之前|一开始")
+internal val pastQuestion = Regex("以前|当时|原来|过去|原先|曾经|最初|之前|一开始|当年|小时候")
+private val currentQuestion = Regex("现在|如今|目前|改成|最终|最近|后来|最新|还在|还会")
 private val opinionQuestion = Regex("以为|理解|印象|怎么想|看法|觉得我|判断|误会")
 
 internal data class Match(val note: Memory, val score: Double, val reason: String, val skip: String?)
@@ -54,17 +66,22 @@ internal fun MemoryBook.rank(notes: List<Memory>, input: String, recent: String,
     if (notes.isEmpty()) return emptyList()
     val query = input.trim().lowercase()
     val quiet = !stage && (query.isBlank() || casual.matches(query))
-    val context = if (!quiet && query.length < 9 && query.any { it in "那这他她它呢" }) recent.takeLast(100) else ""
-    val docs = notes.map { listOf(it.text, it.tags, it.people, it.date, it.proof?.subject.orEmpty()).joinToString(" ").trim().lowercase() }
+    val omitted = if (stage) null else exclude.find(query)?.groupValues?.get(1)
+    val context = if (!stage && omitted == null && needsTopic(query)) recent.takeLast(100) else ""
+    val historical = !stage && pastQuestion.containsMatchIn(query)
+    val temporal = historical || !stage && currentQuestion.containsMatchIn(query)
+    val docs = notes.map { listOf(it.text, it.tags, it.people, it.date, it.proof?.subject.orEmpty(),
+        if (!stage) it.priorRevision()?.before.orEmpty() else "").joinToString(" ").trim().lowercase() }
     val lex = DoubleArray(notes.size)
     val semantic = DoubleArray(notes.size)
     val hits = IntArray(notes.size)
     val exact = BooleanArray(notes.size)
-    val words = terms(query.takeLast(if (stage) 1200 else 300))
-    val embedding = if (vector && !quiet) vectors?.embed((query.takeLast(240) + " " + context).trim()) else null
+    val focus = if (omitted == null) query else query.replace(omitted,"")
+    val words = terms(focus.takeLast(if (stage) 1200 else 300))
+    val embedding = if (vector && !quiet) vectors?.embed((context + " " + focus.takeLast(240)).trim()) else null
     if (!quiet) {
         bm25(docs, words, 1.0, lex, hits)
-        if (context.isNotBlank()) bm25(docs, terms(context) - words, .32, lex, hits)
+        if (context.isNotBlank()) bm25(docs, terms(context) - words, if (query.length <= 7) .95 else .46, lex, hits)
         for ((i, note) in notes.withIndex()) {
             exact[i] = (query.length >= 2 && docs[i].contains(query)) ||
                 listOf(note.tags, note.people, note.date).any { field -> field.isNotBlank() &&
@@ -80,8 +97,12 @@ internal fun MemoryBook.rank(notes: List<Memory>, input: String, recent: String,
     val conditions = timeWords.findAll(query).map { it.value }.toSet()
     val peak = semantic.maxOrNull() ?: 0.0
     val now = System.currentTimeMillis()
-    val detailed = multiple.containsMatchIn(query)
-    val ask = direct || specific.containsMatchIn(query)
+    val parts = questionPart.findAll(query).take(3).count()
+    val detailed = multiple.containsMatchIn(query) || parts >= 2 || joint.containsMatchIn(query) ||
+        ('\n' in query && parts > 0)
+    val ask = direct || specific.containsMatchIn(query) || parts > 0 || query.endsWith("呢")
+    val personal = query.any { it in "我咱" } || temporal || context.isNotEmpty()
+    val alternatives = if (!stage && ask && (personal || detailed)) top(semantic).take(3) else emptyList()
     val review = !stage && pastQuestion.containsMatchIn(query) && opinionQuestion.containsMatchIn(query)
     val limit = when {
         stage || (direct && detailed) -> 5
@@ -91,8 +112,9 @@ internal fun MemoryBook.rank(notes: List<Memory>, input: String, recent: String,
         else -> 1
     }
     val reason = when {
-        stage -> "整理"; direct -> "明确回忆"; context.isNotBlank() -> "承接"; quiet -> "闲聊"; else -> "关联"
+        stage -> "整理"; detailed -> "多项需求"; direct -> "明确回忆"; context.isNotBlank() -> "承接"; quiet -> "闲聊"; else -> "关联"
     }
+    val corroborated = mutableSetOf<Long>()
     val ranked = candidates.map { i ->
         val note = notes[i]
         val pinned = note.pinned && !stage
@@ -110,13 +132,23 @@ internal fun MemoryBook.rank(notes: List<Memory>, input: String, recent: String,
             query.startsWith("我") && !query.startsWith("我的") -> -.4
             else -> 0.0
         }
-        val relevance = bm * lexicalWeight + meaning + .32 * match + owner
+        val topic = if (context.isEmpty()) 0 else terms(context).count { it.length >= 2 && it in docs[i] }
+        val strongest = alternatives.firstOrNull() == i && sim >= .5
+        val changed = note.priorRevision() != null
+        val timing = if (changed && temporal && (bm > .2 || i in alternatives)) .65 else 0.0
+        val relevance = bm * lexicalWeight + meaning + .32 * match + owner + topic.coerceAtMost(3) * .5 +
+            timing + (if (strongest) .65 else 0.0)
         val revision = if (review && note.kind == "印象" &&
             (note.history.any { it.before != null && it.before != it.after } ||
                 note.proof?.related?.isNotEmpty() == true)) .9 else 0.0
         val score = relevance + revision + .025 * note.importance + .08 / (1 + age / 60) + if (pinned) 10000 else 0
         val weak = when {
             exact[i] -> false
+            !stage && topic > 0 && (query.length <= 7 || sim >= .5) -> false
+            !stage && detailed && sim >= .48 && (bm >= .1 || sim >= peak - .14) -> false
+            i in alternatives && sim >= .51 && sim >= peak - .08 -> false
+            timing > 0 && (hits[i] > 0 || sim >= .46) -> false
+            !stage && ask && personal && sim >= .49 && sim == peak && (words.size >= 4 || context.isNotEmpty()) -> false
             sim == peak && sim >= .58 && ask -> false
             stage -> hits[i] == 0 && sim < .50 && bm < .68
             context.isNotBlank() && bm >= .35 -> false
@@ -125,21 +157,51 @@ internal fun MemoryBook.rank(notes: List<Memory>, input: String, recent: String,
             else -> sim < (if (notes.size < 40 && ask) .51 else .60) && !(bm >= .42 && sim >= .47) && !(direct && sim >= .51)
         }
         val skip = when {
+            omitted != null && omitted in note.text -> "本轮明确排除"
             pinned -> null
             quiet -> "无检索意图"
             weak -> "关联不足"
             !stage && !direct && now - note.mentioned in 0..1_800_000L -> "近期已提及"
             else -> null
         }
-        val basis = if (revision > 0) "回顾印象修订" else reason
+        if (strongest || timing > 0 || topic > 0) corroborated.add(note.id)
+        val basis = when {
+            revision > 0 -> "回顾印象修订"
+            timing > 0 -> "状态沿革"
+            strongest -> "语义首选"
+            topic > 0 -> "近期话题"
+            else -> reason
+        }
         Match(note, score, "$basis · BM25 %.2f · 语义 %.2f · 条件 %d · 得分 %.2f".format(bm, sim, match, score), skip)
     }.sortedByDescending { it.score }
     val best = ranked.firstOrNull { it.skip == null && !it.note.pinned }?.score ?: 0.0
     var accepted = 0
+    val covered = mutableSetOf<String>()
+    val first = ranked.firstOrNull { it.skip == null && !it.note.pinned }?.note
     return ranked.map {
         if (it.skip != null || stage || it.note.pinned) it
-        else if (it.score < best * (if (detailed || review) .50 else .78)) it.copy(skip = "与首选差距较大")
-        else if (++accepted > limit) it.copy(skip = "按意图限量")
-        else it
+        else {
+            val evidence = words.filter { word -> word in it.note.text }
+            val adds = evidence.any { word -> word !in covered }
+            val linked = first != null && (first.id in it.note.proof?.related.orEmpty() ||
+                it.note.id in first.proof?.related.orEmpty() || first.sources.any(it.note.sources::contains))
+            val extra = detailed && accepted > 0 && (adds || linked || accepted == 1 && it.score >= best * .22)
+            val ratio = when {
+                extra -> .10
+                detailed || review -> .42
+                it.note.id in corroborated -> .32
+                personal && ask -> .55
+                else -> .78
+            }
+            when {
+                it.score < best * ratio -> it.copy(skip = "与首选差距较大")
+                accepted >= limit -> it.copy(skip = "按意图限量")
+                else -> {
+                    covered.addAll(evidence)
+                    accepted++
+                    if (extra) it.copy(reason = "补充依据 · " + it.reason) else it
+                }
+            }
+        }
     }
 }

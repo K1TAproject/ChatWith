@@ -1,0 +1,27 @@
+    suspend fun burst(db:History,v:LocalVectors){
+        val e=ChatEngine(db,Synthetic(),mock,vectors=v)
+        val b=e.memories
+        b.load()
+        val start=now()
+        repeat(100){i->
+            val s="临时存放第"+i+"件快递到"+(if(i%2==0)"校门" else "公寓")
+            b.save(Memory(text="旧地址"+i))
+            b.save(b.items.value.last().copy(text=s))
+            emit(i,"immediate",elapsed(start),b.items.value.last().vector==null)
+        }
+        val end=now()
+        val result=withTimeoutOrNull(60000){b.items.first{it.size==100&&it.none(b::needsIndex)}}
+        val batch=result?:b.items.value
+        emit(0,"ready",elapsed(end),batch.count(b::needsIndex))
+        // Check every persisted vector against a separate embed of the expected text.
+        val persisted=db.readMemories(1)
+        for(m in batch)b.save(Memory(text=m.text))
+        val again=withTimeout(60000){b.items.first{it.size==200&&it.takeLast(100).none(b::needsIndex)}}
+        for((i,m) in batch.withIndex()){
+            val s="临时存放第"+i+"件快递到"+(if(i%2==0)"校门" else "公寓")
+            val expected=again[i+100].vector!!
+            emit(i,"verify",m.text==s,m.vector?.contentEquals(expected)==true,
+                persisted.first{it.number==m.id}.vector?.contentEquals(expected)==true)
+        }
+        b.stop()
+    }

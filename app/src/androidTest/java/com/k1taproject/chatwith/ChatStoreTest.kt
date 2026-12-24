@@ -248,9 +248,14 @@ class ChatStoreTest {
         assertTrue(runCatching { store.reply() }.exceptionOrNull() is ChatError)
         assertTrue(requests.isEmpty())
         assertEquals(input, db.chat().unanswered().single().text)
+        // Even 1500 cannot accommodate this message plus the memory protocol.
         store.save(profile.copy(budget = 1500), "", false)
+        assertTrue(runCatching { store.reply() }.exceptionOrNull() is ChatError)
+        assertTrue(requests.isEmpty())
+        assertEquals(input, db.chat().unanswered().single().text)
+        store.save(profile.copy(budget = 2200), "", false)
         store.reply()
-        assertEquals(1500, db.chat().lastReply(1).first()?.detail?.inputBudget)
+        assertEquals(2200, db.chat().lastReply(1).first()?.detail?.inputBudget)
         assertTrue(requests.single().getJSONArray("messages").getJSONObject(1).getString("content").endsWith(input))
     }
 
@@ -394,7 +399,7 @@ class ChatStoreTest {
         assertEquals(listOf("嗯", "你好"), db.chat().recent().map { it.text })
         task.await()
         val rows = db.chat().recent().dropLast(1).asReversed()
-        assertEquals(listOf("嗯", "上\n下", "好"), rows.map { it.text })
+        assertEquals(listOf("嗯", "上", "下", "好"), rows.map { it.text })
         assertTrue(rows.zipWithNext().all { (a,b) -> b.id > a.id && b.time > a.time })
         assertEquals(42, rows.mapNotNull { it.tokens }.single())
         assertEquals(DEFAULT_BUDGET, rows.mapNotNull { it.detail }.single().inputBudget)

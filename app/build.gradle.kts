@@ -12,8 +12,8 @@ android {
         applicationId = "com.k1taproject.chatwith"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.2.5"
+        versionCode = 14
+        versionName = "0.2.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
