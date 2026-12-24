@@ -10,7 +10,8 @@ val memoryKinds = listOf("事实", "经历", "偏好", "计划", "印象", "独�
 
 // Nullable on old rows. Exact excerpts are checked against the source, never copied into metadata.
 data class Proof(val subject: String, val type: String, val confirmed: Boolean,
-    val related: List<Long> = emptyList(), val similar: List<Long> = emptyList())
+    val related: List<Long> = emptyList(), val similar: List<Long> = emptyList(),
+    val topic: String? = null, val condition: String? = null)
 
 data class Revision(
     val op: String, val before: String?, val after: String, val reason: String,
@@ -46,7 +47,7 @@ data class Memory(
 
 // Store only the evidence and target reference. A retry always requests a fresh proposal.
 data class RevisionConflict(val source: Long, val target: Long, val version: Int?, val reason: String,
-    val retryAt: Long = 0)
+    val retryAt: Long = 0, val attempts: Int = 0)
 
 // Old receipts cover a full range. New receipts may skip individual unresolved sources.
 data class BatchReceipt(val first: Long, val last: Long, val tokens: Int?, val input: Int?,
@@ -58,7 +59,8 @@ data class AutoCharge(val day: String, val tokens: Int, val at: Long, val estima
 data class AutoPolicy(
     val enabled: Boolean = false, val anchor: Long = -1, val connection: Long = -1,
     val calls: Int = 3, val tokens: Int = 20_000, val charges: List<AutoCharge> = emptyList(),
-    val lastOrdinary: Long = 0, val retryAt: Long = 0, val reason: String = "", val paused: Boolean = false
+    val lastOrdinary: Long = 0, val retryAt: Long = 0, val reason: String = "", val paused: Boolean = false,
+    val failures: Int = 0
 )
 data class Ledger(val receipts: List<BatchReceipt> = emptyList(), val start: Long = 0, val end: Long = 0,
     val auto: AutoPolicy = AutoPolicy(), val conflicts: List<RevisionConflict> = emptyList()) {

@@ -41,7 +41,7 @@ class Automatic internal constructor(private val book: MemoryBook) {
             val previous = ledger.auto
             val anchor = if (enabled && previous.anchor < 0) book.store.lastId(book.role.id) ?: 0 else previous.anchor
             val updated = previous.copy(enabled = enabled, calls = calls, tokens = tokens, anchor = anchor,
-                connection = book.role.version, paused = false, retryAt = 0, reason = "")
+                connection = book.role.version, paused = false, retryAt = 0, reason = "", failures = 0)
             book.commit(emptyList(), ledger.copy(auto = updated))
             if (!enabled) book.archive.cancelAutomatic()
         }
@@ -94,7 +94,7 @@ class Automatic internal constructor(private val book: MemoryBook) {
 
     internal fun outputLimit(auto: AutoPolicy, request: StageRequest, reserve: Boolean, now: ZonedDateTime): Int {
         val free = auto.tokens - auto.today(now).sumOf { it.tokens.toLong() } - if (reserve) 6000 else 0
-        return (free - request.tokens).coerceIn(0, 1536).toInt()
+        return (free - request.tokens).coerceIn(0, STAGE_OUTPUT.toLong()).toInt()
     }
 
     internal suspend fun reserve(plan: ArchivePlan, request: StageRequest) {
@@ -131,7 +131,8 @@ class Automatic internal constructor(private val book: MemoryBook) {
         val last = policy.charges.last()
         val charge = last.copy(tokens = receipt.tokens ?: last.tokens, cost = receipt.cost,
             estimated = receipt.estimated, status = status)
-        return old.copy(auto = policy.copy(charges = policy.charges.dropLast(1) + charge, retryAt = 0, reason = ""))
+        return old.copy(auto = policy.copy(charges = policy.charges.dropLast(1) + charge,
+            failures = if (status == "未完成") policy.failures else 0, retryAt = 0, reason = ""))
     }
 
     internal suspend fun failed(epoch: Long, error: Exception, receipt: BatchReceipt? = null) {
@@ -141,11 +142,14 @@ class Automatic internal constructor(private val book: MemoryBook) {
             val old = if (receipt == null) ledger else settle(ledger, receipt, "未完成")
             val reason = (error as? ChatError)?.message ?: "整理失败"
             val transient = listOf("网络", "连接服务", "超时", "无法解析接口域名", "限流", "HTTP 5", "用户已修改",
-                "整理正文不完整", "合并缺少完整正文")
+                "整理正文不完整", "合并缺少完整正文", "没有收到可用的文本回复")
                 .any { reason.contains(it) }
             val now = clock().toInstant().toEpochMilli()
-            val wait = if (transient) now + 30 * MINUTE else 0L
-            book.commit(emptyList(), old.copy(auto = old.auto.copy(paused = !transient, reason = reason, retryAt = wait)))
+            val failures = old.auto.failures + 1
+            val retry = transient && failures < 3
+            val wait = if (retry) now + failures * 30 * MINUTE else 0L
+            val label = "$reason · 第 $failures 次失败" + if (retry) "，稍后重试" else "，请检查后手动恢复"
+            book.commit(emptyList(), old.copy(auto = old.auto.copy(paused = !retry, reason = label, retryAt = wait, failures = failures)))
         }
     }
 }

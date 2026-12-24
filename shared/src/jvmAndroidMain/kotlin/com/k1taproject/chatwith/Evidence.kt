@@ -3,7 +3,7 @@ package com.k1taproject.chatwith
 internal data class Citation(val message: Long, val quote: String)
 internal val evidenceTypes = setOf("明确陈述", "实际经历", "主观判断", "假设", "不确定", "提问", "转述", "虚构")
 
-private val fictional = Regex("梦见|梦到|梦里|剧本|小说里|故事里|开玩笑|说着玩|扮演")
+private val fictional = Regex("梦见|梦到|梦里|剧本|(?:小说|故事)(?:里|主角|中的)|开玩笑|说着玩|扮演")
 private val hypothetical = Regex("如果|假如|要是|假设|万一|倘若|假使")
 private val unsure = Regex("不确定|记不清|可能|好像|似乎|听说|大概|没说过|从来没说|不代表|未确认|也许|呵呵")
 private val asks = Regex("是不是|有没有|[吗呢？?][。！!\\s]*$|你记得|还记得|(?<!没)什么|哪[个儿里种]|怎么|谁的|你猜")
@@ -13,6 +13,61 @@ private val thirdPerson = Regex("^(?:我(?:的)?)?(朋友|家人|同事|同学|�
 private val intention = Regex("打算|计划|希望|以后|准备|考虑|想要|想[去住买养开装]|等.+再")
 private val denials = Regex("从不|未曾|从未|没有|没(?!什么)|不是|不会|不再|不喜欢|不爱|并非|讨厌|拒绝")
 private val number = Regex("[0-9]+(?:[.:/-][0-9]+)*")
+private val redirect = Regex("^(?:不是指|不是说|不是|别提)([^，,。？?]{1,16})[，,](?:我(?:指|说)|另|那|这|而是|是|换)")
+private val unknownActor = Regex("^(?:有个人|某人|有人|不知道谁|不清楚是谁|不知是谁)")
+private val dropTopic = Regex("^(?:别说|不说|先不提|不谈)([^，,。？?]{1,12}?)了[，,]")
+internal fun excludedTopic(s: String) = (redirect.find(s.trim()) ?: dropTopic.find(s.trim()))?.groupValues?.get(1)
+    ?.takeUnless { retract.containsMatchIn(s) }
+
+// Older manual notes may have no proof. Use the leading actor only as a retrieval hint.
+internal fun Memory.actorHint(): String? {
+    proof?.subject?.takeIf { it.isNotBlank() && it != "未知" }?.let { return it }
+    val body = if (text.startsWith("用户")) "我" + text.drop(2) else text
+    return thirdPerson.find(body)?.groupValues?.get(1) ?: "用户".takeIf { body.startsWith("我") }
+}
+
+// Ignore connective words when comparing two renderings of the same statement.
+// Keep numbers and polarities intact. A new clause must contribute its own evidence.
+private val contentUnit = Regex("""[a-z0-9]+(?:[.:/-][0-9]+)*|[\p{IsHan}]""")
+private fun units(s: String) = contentUnit.findAll(normalized(s))
+    .map { it.value }.filterNot { it in "是了在的和与因而为于就也" }.toSet()
+
+internal fun Operation.increment(old: Memory, evidence: List<Message>): Boolean {
+    if (action != Action.UPDATE || old.proof?.confirmed == false || old.kind in listOf("印象","独立经历")) return false
+    val before = units(old.text)
+    val after = units(note.text)
+    val added = after - before
+    if (!after.containsAll(before) || added.isEmpty() || denials.containsMatchIn(old.text) != denials.containsMatchIn(note.text)) return false
+    if (old.date.isNotEmpty() && note.date.isNotEmpty() && old.date != note.date ||
+        old.people.isNotEmpty() && note.people.isNotEmpty() && old.people != note.people) return false
+    val basis = evidence.filter { it.role == "user" && it.id !in old.sources }
+    if (basis.isEmpty() || basis.any { nature(it.text) != "明确陈述" || reported.containsMatchIn(it.text) ||
+            excludedTopic(it.text) != null }) return false
+    if (delta.isNotBlank() && basis.none { delta in it.text }) return false
+    val source = basis.joinToString(" ") { it.text }
+    if (denials.containsMatchIn(source) && !denials.containsMatchIn(note.text)) return false
+    if (intention.containsMatchIn(source) && !intention.containsMatchIn(note.text)) return false
+    if (thirdPerson.find(source)?.groupValues?.get(1)?.let { it !in old.text } == true) return false
+    val fresh = units(source)
+    return fresh.containsAll(added) && ((fresh intersect before).size >= 2 ||
+        delta.isNotBlank() && units(delta).containsAll(added))
+}
+
+// Keep the user's own words, never the rejected model paraphrase.
+internal fun Operation.supplement(old: Memory, evidence: List<Message>): Memory? {
+    if (action != Action.UPDATE || old.kind in listOf("独立经历","印象")) return null
+    val row = evidence.singleOrNull { it.role == "user" && it.id !in old.sources } ?: return null
+    val text = row.text.trim()
+    val fresh = units(text) - units(old.text)
+    if (text.length !in 3..500 || fresh.isEmpty() || excludedTopic(text) != null ||
+        nature(text) in listOf("提问","虚构") || reported.containsMatchIn(text) ||
+        (fresh intersect units(note.text)).size < 2 ||
+        (units(text) intersect units(old.text)).size < 2 && (delta.isBlank() || delta !in text)) return null
+    val part = copy(action = Action.CREATE, note = Memory(text = text), evidenceType = "")
+    val proof = part.provenance(listOf(row), "事实", listOf(old.id))
+    if (part.wrongOwner(listOf(row),proof) || proof.subject != (old.proof?.subject ?: "用户")) return null
+    return part.note.copy(sources = listOf(row.id), proof = proof)
+}
 private val hedge = Regex("猜测|未确认|不确定|也许|可能|似乎|尚不清楚|不代表")
 private val other = Regex("(?:我(?:的)?|用户(?:的)?)(朋友|同桌|同事|室友|弟弟|妹妹|姐姐|哥哥|爸爸|妈妈|表姐|表弟)(?:很|也|特别|最|一直|在|从|会|喜欢|住|去了|不|说|是|[，。]|$)")
 private val correction = Regex("(?:说的是|不对，是|打错了，是)(?:我|我的)?(弟弟|妹妹|姐姐|哥哥|朋友|同事|室友|我姐|我哥|姐|哥)")
@@ -82,13 +137,20 @@ internal fun Operation.evidence(rows: List<Message>, archive: Boolean, sent: Mes
 }
 
 internal fun Operation.provenance(rows: List<Message>, kind: String, links: List<Long>, previous: Memory? = null): Proof {
-    val texts = rows.filter { it.role == "user" }.map { it.text }
+    val texts = rows.filter { it.role == "user" }.map { it.text.trim() }
     val original = texts.joinToString("\n")
-    val person = correction.find(original)?.groupValues?.get(1) ?: other.find(original)?.groupValues?.get(1)
+    val parties = texts.flatMap { it.split('，', ',', '。', '；', ';') }
+        .mapNotNull { thirdPerson.find(it.trim())?.groupValues?.get(1) }.distinct()
+    val person = parties.singleOrNull { it in note.text } ?: correction.find(original)?.groupValues?.get(1) ?: other.find(original)?.groupValues?.get(1)
         ?: thirdPerson.find(original)?.groupValues?.get(1)
     val owner = when {
         kind == "独立经历" -> "角色"
-        person != null && (person in note.text || subject.contains(person)) -> person
+        person != null && person in note.text -> person
+        subject in setOf("未知", "不明", "待确认") -> "未知"
+        subject.isNotBlank() && subject !in listOf("用户","我","本人","角色") &&
+            (subject !in note.text || subject !in original && subject != previous?.proof?.subject) -> "未知"
+        subject.isBlank() && previous?.proof != null && action != Action.CREATE -> previous.proof.subject
+        person == null && unknownActor.containsMatchIn(original) -> "未知"
         subject in setOf("我", "本人") -> "用户"
         subject.isNotBlank() -> subject
         else -> "用户"
@@ -111,6 +173,11 @@ internal fun Operation.provenance(rows: List<Message>, kind: String, links: List
         if (intention.containsMatchIn(source) && kind != "计划" && !intention.containsMatchIn(claim)) return@any false
         val lastCorrection = retract.findAll(source).lastOrNull()
         val basis = if (lastCorrection != null) source.substring(lastCorrection.range.last + 1) else source
+        val clause = source.split('，', ',', '。', '；', ';').firstOrNull {
+            if (owner == "用户") it.startsWith("我") && thirdPerson.find(it) == null else it.startsWith(owner)
+        }
+        if (lastCorrection == null && clause != null && parties.isNotEmpty() && clause != source)
+            return@any supported(claim, clause)
         supported(claim, basis) || (lastCorrection != null && basis.length >= 2 &&
             terms(basis).any { it.length >= 2 && it in claim && it !in source.take(lastCorrection.range.first) } &&
             (supported(claim, source) || previous != null && supported(claim, previous.text + "，" + basis)))
@@ -118,10 +185,13 @@ internal fun Operation.provenance(rows: List<Message>, kind: String, links: List
     val type = when {
         kind == "印象" -> "主观判断"
         kind == "独立经历" -> "实际经历"
+        owner == "未知" -> "主体待核"
         risk != null -> risk
         hedge.containsMatchIn(claim) -> "不确定"
         owner == "用户" && reported.containsMatchIn(original) -> "转述待核"
         owner == "用户" && evidenceType == "转述" -> "转述待核"
+        evidenceType in setOf("假设", "不确定", "提问", "虚构", "主观判断") -> evidenceType
+        previous != null && action == Action.UPDATE && increment(previous,rows) -> previous.proof?.type ?: "明确陈述"
         claim.isNotBlank() && !valid && action != Action.MERGE -> "依据不足"
         evidenceType in evidenceTypes && evidenceType != "明确陈述" -> evidenceType
         kind == "计划" -> "计划"
@@ -129,12 +199,16 @@ internal fun Operation.provenance(rows: List<Message>, kind: String, links: List
         kind == "经历" -> "实际经历"
         else -> "明确陈述"
     }
-    return Proof(owner, type, type in setOf("明确陈述", "实际经历", "转述", "计划"), links)
+    return Proof(owner, type, type in setOf("明确陈述", "实际经历", "转述", "计划"), links,
+        topic = topic, condition = condition)
 }
 
 internal fun Operation.wrongOwner(rows: List<Message>, proof: Proof): Boolean {
     if (note.text.isEmpty()) return false
     val src = rows.filter { it.role == "user" }.joinToString("\n") { it.text }
+    if (proof.subject == "用户" && src.split('，', ',', '。', '；', ';').any {
+        it.startsWith("我") && thirdPerson.find(it) == null && supported(note.text, it)
+    } && !retract.containsMatchIn(src) && !correction.containsMatchIn(src)) return false
     val who = correction.find(src) ?: other.find(src) ?: return false
     if (proof.subject !in listOf("用户","我","本人") && !note.text.startsWith("用户")) return false
     return who.groupValues[1] !in note.text && (who.value.contains("说的是") ||
@@ -149,7 +223,12 @@ internal fun Memory.sameClaim(other: Memory): Boolean {
     return true
 }
 
-private val like = Regex("(?:特别|非常|挺|很|比较)?(?:中意|喜爱|喜欢|爱好|偏爱|热爱)")
+private val like = Regex("(?:特别|非常|挺|很|比较)?(?:中意|喜爱|喜欢|爱好|偏爱|热爱|酷爱|钟爱)")
+private val interest = Regex("^(?:喜欢(.+)|对(.+)有(?:浓厚)?兴趣|的爱好(?:是|包括)(.+))$")
+internal fun equivalentPreference(a: String, b: String): Boolean {
+    fun value(t: String) = interest.matchEntire(normalized(t))?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+    return value(a)?.let { it == value(b) } == true
+}
 private val prefix = Regex("^(?:用户|本人|我)(?:本人)?(?:明确(?:表示|说)自己|自述|表示|提到|说自己)?")
 private val companion = Regex("喜欢(?:跟|和|与)")
 private val spaces = Regex("""[\s，,。.!！]+""")

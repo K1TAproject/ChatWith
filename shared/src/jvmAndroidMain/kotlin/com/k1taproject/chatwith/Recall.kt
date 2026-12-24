@@ -6,7 +6,7 @@ import kotlin.math.min
 enum class RecallMode(val label: String) { OFF("关闭"), WORDS("关键词"), HYBRID("混合") }
 
 data class RecallView(val mode: String, val elapsed: Long, val index: String,
-    val selected: List<String>, val excluded: List<String>, val tokens: Int)
+    val selected: List<String>, val excluded: List<String>, val tokens: Int, val intent: String = "")
 
 internal data class Recall(val block: String = "", val picked: List<Memory> = emptyList(),
     val view: RecallView? = null)
@@ -37,6 +37,8 @@ internal fun MemoryBook.recall(query: String, recent: String, mode: RecallMode, 
         val line = JSONObject().put("id", note.id).put("version", note.revision).put("locked", note.locked)
             .put("类别", note.kind).put("内容", note.text).apply {
                 note.proof?.let { put("主体", it.subject).put("依据", it.type).put("已确认", it.confirmed) }
+                note.proof?.topic?.let { put("对象", it) }
+                note.proof?.condition?.let { put("条件", it) }
                 if (note.proof == null && note.text.startsWith("我") && note.kind !in listOf("印象", "独立经历")) {
                     put("叙述视角", "我指用户")
                 }
@@ -65,5 +67,6 @@ internal fun MemoryBook.recall(query: String, recent: String, mode: RecallMode, 
     }
     val block = if (lines.isEmpty()) "" else header + lines
     return Recall(block, chosen, RecallView(label, (System.nanoTime() - start) / 1_000_000,
-        "$indexed / $available", selected, excluded, (messageTokens(block) - 4).coerceAtLeast(0)))
+        "$indexed / $available", selected, excluded, (messageTokens(block) - 4).coerceAtLeast(0),
+        if (stage) "阶段整理" else demand(query, recent).redact(secret)))
 }

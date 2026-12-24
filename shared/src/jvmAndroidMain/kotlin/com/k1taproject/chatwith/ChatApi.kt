@@ -126,19 +126,19 @@ class ChatApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 val json = JSONObject(raw)
                 val text = json.optJSONArray("choices")?.optJSONObject(0)
                     ?.optJSONObject("message")?.opt("content") as? String
-                if (text.isNullOrBlank()) {
+                if (!archive && text.isNullOrBlank()) {
                     capture?.parsed("空响应")
                     throw ChatError("没有收到可用的文本回复")
                 }
                 val usage = json.optJSONObject("usage")
                 val tokens = usage.count("total_tokens")
                 val detail = tokenDetail(usage, profile, estimate)
-                val messages = if (archive) emptyList() else parseMessages(text) { capture?.parsed(it) }.map { it.redact(key) }
+                val messages = if (archive) emptyList() else parseMessages(text.orEmpty()) { capture?.parsed(it) }.map { it.redact(key) }
                 if (!archive && messages.isEmpty()) throw ChatError("未能解析出聊天消息，请重试")
                 val truncated = json.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") == "length"
                 if (truncated) capture?.parsed("响应截断 · 仅恢复聊天")
                 return ModelReply(messages, (System.nanoTime() - start) / 1_000_000, tokens, detail,
-                    if (truncated) "" else text)
+                    if (truncated) "" else text.orEmpty())
             }
         } catch (e: IOException) {
             throw ChatError(when (e) {

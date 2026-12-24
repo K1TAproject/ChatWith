@@ -224,7 +224,8 @@ class Archive internal constructor(private val book: MemoryBook) {
                     // One automatic retry at the next daily check, then wait for manual review.
                     val retry = if (old.retryAt(it.source) != 0L) Long.MAX_VALUE else
                         now.toLocalDate().plusDays(1).atTime(DAILY_TIME).atZone(now.zone).toInstant().toEpochMilli()
-                    it.copy(retryAt = retry)
+                    val previous = old.conflicts.firstOrNull { c -> c.source == it.source }
+                    it.copy(retryAt = retry, attempts = (previous?.attempts ?: 0) + 1)
                 }
                 val covered = batch.filterNot { msg -> conflicts.any { it.source == msg.id } }
                 val receipt = received.copy(changes = changes.rows.size, partial = conflicts.isNotEmpty(),

@@ -72,7 +72,7 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         val clock = java.time.LocalDateTime.now()
         val base = ChatContext(profile, input, clock)
         val recent = if (count > 0 && needsTopic(input.orEmpty()))
-            dao.recent(before, id).take(3).asReversed().joinToString(" ") { it.text } else ""
+            conversationTopic(dao.recent(before, id), id) else ""
         val recall = memories.recall(input.orEmpty(), recent, mode, base.spare, key)
         val context = ChatContext(profile, input, clock, recall.block, recall.view)
         val history = context.selectHistory(before, count) { dao.recent(it, id) }

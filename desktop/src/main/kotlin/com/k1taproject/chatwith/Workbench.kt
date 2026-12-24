@@ -33,6 +33,7 @@ private fun Budget(request: RequestView) {
 
 @Composable
 private fun RecallInfo(view: RecallView) {
+    if (view.intent.isNotBlank()) Block("信息需求与指代", view.intent)
     Block("检索 · ${view.mode}", "耗时 ${view.elapsed} ms   ·   已索引 ${view.index}\n注入 ${view.selected.size} 条  ·  约 ${view.tokens} Token")
     Block("实际选入", view.selected.ifEmpty { listOf("无相关记忆") }.joinToString("\n\n"))
     if (view.excluded.isNotEmpty()) Block("未选入 · 最多展示 30 条", view.excluded.joinToString("\n\n"))

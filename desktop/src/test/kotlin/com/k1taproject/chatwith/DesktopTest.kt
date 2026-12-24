@@ -184,6 +184,41 @@ class DesktopTest {
         }
     }
 
+    @Test fun unfinishedStageSurvivesRestartAndCanApplyIncrement() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val settings = db.Connection(db.create(role, secret))
+            val engine = ChatEngine(db, settings, api)
+            val book = engine.memories
+            book.load()
+            // This fixture has no vector runtime. Expose the target to the keyword-only model request.
+            book.save(Memory(text = "用户上个月退掉了一张火车票", tags = "退票"))
+            val id = db.insert(listOf(Message(chatId = engine.id, role = "user", text = "我退票是因为临时加班"))).single()
+            content = ""
+            book.archive.start(book.archive.plan(id, id))!!.join()
+            assertFalse(book.ledger.value.contains(id))
+            assertTrue(book.ledger.value.end >= id)
+            assertEquals(4096, requests.single().getInt("max_tokens"))
+            assertTrue(requests.single().toString().contains("火车票"))
+            book.stop()
+            val next = ChatEngine(db, settings, api).memories
+            next.load()
+            assertEquals(id, next.ledger.value.end)
+            content = """{"memories":[{"op":"UPDATE","id":1,"version":999,"sources":[$id],"text":"用户上个月因临时加班退掉了一张火车票"}]}"""
+            repeat(2) {
+                next.archive.start(next.archive.plan(id, id))!!.join()
+                assertFalse(next.ledger.value.contains(id))
+                assertEquals(it + 1, next.ledger.value.conflicts.single().attempts)
+            }
+            assertEquals(Long.MAX_VALUE, next.ledger.value.conflicts.single().retryAt)
+            content = content.replace("999", next.items.value.single().revision.toString())
+            next.archive.start(next.archive.plan(id, id))!!.join()
+            assertTrue(next.archive.state.value.toString() + next.ledger.value.conflicts, next.ledger.value.contains(id))
+            assertTrue(next.ledger.value.conflicts.isEmpty())
+            assertTrue(next.items.value.single().text.contains("加班"))
+            next.stop()
+        }
+    }
+
     @Test fun offlineTimeoutAndBadProtocolDoNotFinish() = runBlocking {
         WindowsDb(folder.root.toPath()).use { db ->
             val engine = ChatEngine(db, db.Connection(db.create(role, secret)), api)

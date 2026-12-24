@@ -4,7 +4,7 @@ plugins {
     application
 }
 
-version = "0.2.6"
+version = "0.2.7"
 sourceSets.main {
     kotlin.srcDir("../shared/src/memoryUi/kotlin")
     resources.srcDir("../shared/model")
