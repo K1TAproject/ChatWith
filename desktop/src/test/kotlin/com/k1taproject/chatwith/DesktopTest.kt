@@ -46,6 +46,35 @@ class DesktopTest {
         }
     }
 
+    @Test fun twoDaysLaterThePreviewAndSentRequestDistinguishOldToday() = runBlocking {
+        WindowsDb(folder.root.toPath()).use { db ->
+            val id = db.create(role, secret)
+            val engine = ChatEngine(db, db.Connection(id), api)
+            val now = java.time.ZonedDateTime.now()
+            val old = now.minusDays(2)
+            val stamp = old.toInstant().toEpochMilli()
+            val ids = db.insert(listOf(
+                Message(chatId = id, role = "user", text = "今天是冬至", time = stamp),
+                Message(chatId = id, role = "assistant", text = "晚上吃饺子吗", time = stamp),
+                Message(chatId = id, role = "user", text = "我回来了", time = stamp)))
+            val preview = engine.preview("最近好吗")
+            assertTrue(preview.clock.contains("相隔2个日历日"))
+            assertTrue(preview.clock.contains("第1条"))
+            assertTrue(requests.isEmpty())
+            val stage = engine.memories.archive.preview(ids.first(), ids.last())
+            assertTrue(stage.request.contains(now.toLocalDate().toString()))
+            assertTrue(stage.request.contains(old.toLocalDate().toString()))
+            engine.appendUser("最近好吗")
+            content = """{"messages":["好呀"],"memories":[]}"""
+            engine.reply()
+            val payload = requests.single().getJSONArray("messages")
+            val last = payload.getJSONObject(payload.length() - 1).getString("content")
+            assertTrue(last.contains("相隔2个日历日") && last.contains("第1条"))
+            assertTrue(last.endsWith("【用户消息】\n我回来了\n最近好吗"))
+            engine.memories.stop()
+        }
+    }
+
     @Test fun incrementalWindowsPreviewAndReadOnlyEvidence() = runBlocking {
         WindowsDb(folder.root.toPath()).use { db ->
             val id = db.create(role, secret)

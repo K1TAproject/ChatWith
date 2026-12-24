@@ -5,12 +5,58 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDateTime
+import java.time.ZoneId
 
 class ChatContextTest {
     private val profile = Profile(avatar = "private-image", memory = "周日取胶卷")
     private val now = LocalDateTime.of(2026, 12, 18, 12, 30)
     private val rows = (1L..120L).map {
         Message(id = it, role = if (it % 4 in 1L..2L) "user" else "assistant", text = "消息$it")
+    }
+
+    private fun LocalDateTime.millis() = atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    @Test fun solsticeBelongsToItsOriginalDayEvenOnProactiveRequests() {
+        val winter = LocalDateTime.of(2026, 12, 22, 18, 30)
+        val history = listOf(
+            Message(role = "user", text = "今天冬至", time = winter.millis()),
+            Message(role = "assistant", text = "冬至吃什么呀", time = winter.plusMinutes(1).millis()))
+        for (input in listOf("我回来了", null)) {
+            val ctx = ChatContext(profile, input, winter.plusDays(2))
+            val messages = ctx.request(history).getJSONArray("messages")
+            val last = messages.getJSONObject(3).getString("content")
+            assertTrue("2026-12-24" in last && "星期四" in last)
+            assertTrue("2026-12-22" in messages.getJSONObject(1).getString("content"))
+            assertTrue("2026-12-22" in messages.getJSONObject(2).getString("content"))
+            assertTrue("节日" in messages.getJSONObject(0).getString("content"))
+            assertEquals(ctx.estimate(history), 3 + (0 until messages.length()).sumOf {
+                messageTokens(messages.getJSONObject(it).getString("content"))
+            })
+        }
+    }
+
+    @Test fun midnightKeepsEachBubbleOnItsOwnDateAndWithinBudget() = runBlocking {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val midnight = LocalDateTime.of(2027, 1, 1, 0, 0)
+        val ms = midnight.atZone(zone).toInstant().toEpochMilli()
+        val history = listOf(
+            Message(id = 1, role = "user", text = "快跨年了", time = ms - 2000),
+            Message(id = 2, role = "assistant", text = "倒数", time = ms - 1000, latencyMs = 1500),
+            Message(id = 3, role = "assistant", text = "新年好", time = ms))
+        val ctx = ChatContext(profile, "你好", midnight, previous = history.last(), zone = zone)
+        val request = ctx.request(history).getJSONArray("messages")
+        assertEquals(5, request.length())
+        assertEquals("2026-12-31", JSONObject(request.getJSONObject(2).getString("content")).getString("date"))
+        assertFalse(JSONObject(request.getJSONObject(3).getString("content")).has("date"))
+        assertTrue("2027-01-01" in request.getJSONObject(4).getString("content"))
+        val exact = ctx.estimate(history)
+        assertEquals(exact, 3 + (0 until request.length()).sumOf {
+            messageTokens(request.getJSONObject(it).getString("content"))
+        })
+        suspend fun select(budget: Int) = ChatContext(profile.copy(budget = budget), "你好", midnight,
+            previous = history.last(), zone = zone).selectHistory(4) { id -> history.filter { it.id < id }.takeLast(1) }
+        assertEquals(history, select(exact))
+        assertTrue(select(exact - 1).isEmpty())
     }
 
     @Test fun formatIsProviderScopedAndBubblesAreDeliveredHistoryOnly() {

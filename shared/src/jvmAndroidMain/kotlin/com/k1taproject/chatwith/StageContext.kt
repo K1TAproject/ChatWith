@@ -3,6 +3,7 @@ package com.k1taproject.chatwith
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 internal fun localDay(ms: Long, zone: ZoneId = ZoneId.systemDefault()) =
@@ -21,11 +22,13 @@ private fun messageJson(m: Message) = JSONObject().put("source", m.id).put("role
 private fun instruction(p: Profile) = """整理聊天，只返回 JSON 对象 {"memories":[]}。每项须用 sources 数组引用本批新增消息的整数编号。可选 evidence 的 message 也用真实来源编号，quote 必须是对应原文。只读衔接和旧来源不是新证据。已即时记录的事件不要换说法再次创建。区分用户原话与角色说法。用户澄清误解时用 UPDATE 修订原印象，text 只写当前理解，旧判断放 reason，保留真实事件。例 {"op":"UPDATE","id":2,"version":1,"text":"他可能更喜欢小范围活动","reason":"用户澄清","sources":[7]}。仅当用户明确自述且尚未记录时，另用 CREATE 保存偏好，引用用户原话的来源。若前后状态都曾成立用替代；不同条件下均成立则保留条件。疑问不应升级为事实。逐条对照原话复核即时记忆，纠正主体、猜测和过度推断，必要时降为未确认或失效；疑似重复项核对含义后才可合并。
 对照旧版本，新增证据仅证明补充部分。先处理待修订项；不能合并可另建相关条目。不同时间重演不合并，换述不重复计次。重点核对未确认项，提问、复述和角色猜测不算独立确认。只返回必要变更。
 $MEMORY_RULE
+按每条消息的 date 理解当天、明天和节日。整理日不是事件日，明确的相对日期可换算后写入记忆 date，勿推测计划已完成。
 角色：${p.name}。${p.persona}"""
 
 private fun payload(p: Profile, input: List<Message>, background: List<Message>, refs: List<Memory>): Pair<JSONObject, Int> {
     val rules = instruction(p)
-    val content = JSONObject().put("只读衔接", JSONArray().apply { background.forEach { put(messageJson(it)) } })
+    val content = JSONObject().put("整理日期", LocalDate.now().toString())
+        .put("只读衔接", JSONArray().apply { background.forEach { put(messageJson(it)) } })
         .put("本批新增", JSONArray().apply { input.forEach { put(messageJson(it)) } })
         .put("已有记忆", JSONArray().apply {
             refs.forEach { n ->

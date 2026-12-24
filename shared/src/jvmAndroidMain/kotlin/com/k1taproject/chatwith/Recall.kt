@@ -43,6 +43,8 @@ internal fun MemoryBook.recall(query: String, recent: String, mode: RecallMode, 
                     put("叙述视角", "我指用户")
                 }
                 if (note.date.isNotBlank()) put("时间", note.date)
+                if (note.created > 0 && localDay(note.created) != java.time.LocalDate.now())
+                    put("记录日", localDay(note.created).toString())
                 if (historical) {
                     val revision = note.priorRevision()
                     val prior = revision?.before ?: notes.firstOrNull { n ->

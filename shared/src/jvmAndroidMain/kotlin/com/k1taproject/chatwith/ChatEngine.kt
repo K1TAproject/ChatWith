@@ -69,13 +69,16 @@ open class ChatEngine(private val dao: History, private val settings: RoleSettin
         val count = dao.countBefore(before, id)
         val lines = pending.map { it.text } + listOfNotNull(extra)
         val input = lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
-        val clock = java.time.LocalDateTime.now()
-        val base = ChatContext(profile, input, clock)
+        val firstPage = if (count > 0) dao.recent(before, id) else emptyList()
+        val clock = java.time.ZonedDateTime.now()
+        fun build(recall: Recall? = null) = ChatContext(profile, input, clock.toLocalDateTime(),
+            recall?.block.orEmpty(), recall?.view, firstPage.firstOrNull(), pending, clock.zone)
+        val base = build()
         val recent = if (count > 0 && needsTopic(input.orEmpty()))
-            conversationTopic(dao.recent(before, id), id) else ""
+            conversationTopic(firstPage, id) else ""
         val recall = memories.recall(input.orEmpty(), recent, mode, base.spare, key)
-        val context = ChatContext(profile, input, clock, recall.block, recall.view)
-        val history = context.selectHistory(before, count) { dao.recent(it, id) }
+        val context = build(recall)
+        val history = context.selectHistory(before, count) { if (it == before) firstPage else dao.recent(it, id) }
         return Prepared(context, history, count, recall)
     }
 

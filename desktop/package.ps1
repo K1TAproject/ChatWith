@@ -1,7 +1,7 @@
 # Run in PowerShell 7 on Windows x64. Use a complete Windows JDK 24 with jpackage and NSIS 3.
 param([string]$Jdk = $env:JAVA_HOME, [string]$Makensis = 'makensis.exe', [string[]]$GradleArgs = @())
 $ErrorActionPreference = 'Stop'
-$version = '0.2.7'
+$version = '0.2.8'
 $root = Split-Path $PSScriptRoot
 $dest = "$PSScriptRoot\build\distributions"
 $base = "$dest\ChatWith-$version-windows-x64"

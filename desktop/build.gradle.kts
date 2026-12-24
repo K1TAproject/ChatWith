@@ -4,7 +4,12 @@ plugins {
     application
 }
 
-version = "0.2.7"
+version = "0.2.8"
+tasks.processResources {
+    val appVersion = project.version.toString()
+    inputs.property("appVersion", appVersion)
+    filesMatching("chatwith-version.txt") { expand("version" to appVersion) }
+}
 sourceSets.main {
     kotlin.srcDir("../shared/src/memoryUi/kotlin")
     resources.srcDir("../shared/model")

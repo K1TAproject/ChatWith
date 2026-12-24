@@ -15,7 +15,8 @@ class CompatibilityTest {
         val row = MessageRow(id = 9, role = "user", text = "你好\n🎞", time = 1234, chatId = 3)
         val clock = LocalDateTime.of(2026, 12, 18, 12, 34)
         val actual = ChatContext(Profile(), "继续", clock).request(listOf(row.domain()))
-        val expected = ChatContext(Profile(), "继续", clock).request(listOf(Message(role = "user", text = "你好\n🎞")))
+        val expected = ChatContext(Profile(), "继续", clock).request(listOf(Message(role = "user", text = "你好\n🎞", time = 1234)))
+        assertEquals(1234L, row.domain().time)
         assertEquals(expected.toString(), actual.toString())
     }
 }

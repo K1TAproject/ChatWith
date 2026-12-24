@@ -413,7 +413,10 @@ private fun Setup(vm: ChatViewModel, chat: ChatSession) {
     vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        if (!creating) UsagePanel(chat)
+        if (!creating) {
+            Caption("ChatWith v${BuildConfig.VERSION_NAME}  ·  Android (${BuildConfig.VERSION_CODE})")
+            UsagePanel(chat)
+        }
         Panel("聊天对象") {
             AvatarPicker(profile.name, profile.avatar, loadingAvatar, { loadingAvatar = it }) {
                 profile = profile.copy(avatar = it)

@@ -134,6 +134,10 @@ internal fun Editor(state: DesktopState, target: DeskChat, rows: List<Message>, 
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(end = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!creating) {
+                        val version = remember {
+                            state.javaClass.getResourceAsStream("/chatwith-version.txt")!!.bufferedReader().use { it.readText().trim() }
+                        }
+                        Hint("ChatWith v$version  ·  Windows x64")
                         val stats = usage(rows)
                         Hint("${stats.calls} 轮回复    平均 ${stats.averageMs?.toLong() ?: "—"} ms    ${stats.tokens ?: "—"} Token")
                         Hint("累计缓存命中 ${stats.hitRate?.let { "%.1f%%".format(it) } ?: "暂无数据"}    ·    覆盖 ${stats.cacheCalls} 轮")

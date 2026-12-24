@@ -12,11 +12,11 @@ android {
         applicationId = "com.k1taproject.chatwith"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.2.7"
+        versionCode = 16
+        versionName = "0.2.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     sourceSets["main"].assets.srcDir("../shared/model")
     sourceSets["main"].java.srcDir("../shared/src/memoryUi/kotlin")
     sourceSets["androidTest"].java.srcDir("../shared/src/memoryTest/kotlin")
